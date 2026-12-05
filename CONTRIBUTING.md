@@ -40,7 +40,7 @@ A useful pull request explains:
 - how the change was validated;
 - any database, environment, security, or deployment impact.
 
-Every pull request needs a hosted demo video under `## Demo video`; the "Demo video" check fails without one. Open the pull request as a draft, upload and link the recording with `pnpm pr:video <pr-number> <file>` (add `--dry-run` to preview), then mark it ready for review. The check skips drafts and runs when the pull request becomes ready.
+If a pull request may affect UX/UI, link a demo video under `## Demo video`. When in doubt, record one. Open a draft, upload and link the video with `pnpm pr:video <pr-number> <file>` (add `--dry-run` to preview), then mark it ready for review. If UX/UI is unaffected, replace the placeholder with `No UX/UI impact: [explain why]` and put your reason on the same line. The "Demo video" check skips drafts.
 
 To record a signed-in flow on a Vercel preview, sign in as the reserved test identity `demo-video@skillsboard.invalid` with the Preview-only `PREVIEW_TEST_SIGN_IN_SECRET` as the code (see AGENTS.md). It never sends email and cannot be enabled in production.
 

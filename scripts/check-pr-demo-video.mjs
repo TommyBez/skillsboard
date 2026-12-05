@@ -1,13 +1,14 @@
 import { realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-// Checks that a pull request body has a `## Demo video` section that links a
-// video. In CI the body is read from the GitHub API at run time (PR_NUMBER);
+// Checks that `## Demo video` links a video or explains why UX/UI is unaffected.
+// In CI the body is read from the GitHub API at run time (PR_NUMBER);
 // locally it comes from the PR_BODY environment variable. Either way the
 // untrusted text never passes through a shell script.
 
 export const SECTION_HEADING = /^##[ \t]+demo video[ \t]*#*[ \t]*$/i
 export const NEXT_SECTION_HEADING = /^#{1,2}[ \t]/
+export const PENDING_LINE = /^[ \t]*pending upload\b/i
 export const VIDEO_EXTENSION = /\.(mp4|webm|mov)$/i
 export const MEDIA_REPOSITORY = "TommyBez/skillsboard"
 export const MEDIA_RELEASE_TAG = "pr-media"
@@ -19,21 +20,29 @@ const MEDIA_RELEASE_PATH = new RegExp(
 // Hosts such as github.com.evil.example that only pretend to be GitHub.
 const GITHUB_LOOKALIKE_HOST = /(^|\.)github\.com\./i
 const URL_CANDIDATE = /https:\/\/[^\s<>()[\]"'`]+/gi
+const NO_IMPACT_LINE = /^(?:[-*+][ \t]+)?(?:\*\*|__|`+)?No UX\/UI impact(?:\*\*|__|`+)?(?:[ \t]*:(.*))?$/i
+const MOTIVATION_PLACEHOLDERS = new Set([
+  "explain why", "tbd", "todo", "n a", "none", "x", "pending upload",
+])
 
-export function findDemoVideoSection(body) {
+function readDemoVideoSection(body) {
   // HTML comments hold the template's guidance, so their contents never count.
   const lines = String(body ?? "")
     .replace(/<!--[\s\S]*?(-->|$)/g, "")
     .split(/\r?\n/)
   const start = lines.findIndex((line) => SECTION_HEADING.test(line.trim()))
-  if (start === -1) return null
+  if (start === -1) return { reason: "missing-section" }
 
+  const remaining = lines.slice(start + 1)
+  if (remaining.some((line) => SECTION_HEADING.test(line.trim()))) {
+    return { reason: "duplicate-section" }
+  }
   const section = []
-  for (const line of lines.slice(start + 1)) {
+  for (const line of remaining) {
     if (NEXT_SECTION_HEADING.test(line.trimStart())) break
     section.push(line)
   }
-  return section.join("\n")
+  return { section: section.join("\n") }
 }
 
 export function isVideoUrl(candidate) {
@@ -64,37 +73,68 @@ export function findDemoVideoLinks(section) {
 }
 
 export function checkDemoVideo(body) {
-  const section = findDemoVideoSection(body)
-  if (section === null) {
-    return { ok: false, reason: "missing-section", links: [] }
+  const { section, reason } = readDemoVideoSection(body)
+  if (reason) {
+    return { ok: false, reason, links: [] }
   }
   const links = findDemoVideoLinks(section)
+  const lines = section.split("\n").map((line) => line.trim()).filter(Boolean)
+  if (lines.some((line) => PENDING_LINE.test(line))) {
+    return { ok: false, reason: "pending-upload", links }
+  }
+  const declarations = lines.map((line) => line.match(NO_IMPACT_LINE)).filter(Boolean)
+  if (declarations.length > 0) {
+    if (links.length > 0) {
+      return { ok: false, reason: "conflicting-options", links }
+    }
+    if (declarations.length > 1) {
+      return { ok: false, reason: "duplicate-declaration", links }
+    }
+    const motivation = (declarations[0][1] ?? "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()
+    if (!/\p{L}/u.test(motivation) || MOTIVATION_PLACEHOLDERS.has(motivation)) {
+      return { ok: false, reason: "invalid-motivation", links }
+    }
+    return { ok: true, reason: null, links }
+  }
   if (links.length === 0) {
-    return { ok: false, reason: "missing-link", links }
+    return { ok: false, reason: "missing-choice", links }
   }
   return { ok: true, reason: null, links }
 }
 
 const HOW_TO_FIX = [
-  "Add a hosted demo video link under the `## Demo video` heading of the PR description, before the next `## ` heading.",
+  "Under `## Demo video`, replace any placeholder with exactly one option:",
+  "  - If the change may affect UX/UI, link a hosted demo video. When in doubt, record one.",
+  "  - Otherwise, write `No UX/UI impact: [explain why]` with your reason on the same line.",
   "Accepted links:",
   "  - an https URL ending in .mp4, .webm or .mov (a query string is fine)",
   "  - a GitHub upload: https://github.com/user-attachments/assets/...",
   "    (drag the video file into the PR description editor to get one)",
   `  - a pr-media asset: https://github.com/${MEDIA_REPOSITORY}/releases/download/${MEDIA_RELEASE_TAG}/<file>.webm`,
   "    (run `pnpm pr:video <pr-number> <file>` to upload and link one)",
-  "Links inside <!-- HTML comments --> are ignored.",
+  "HTML comments are ignored.",
 ].join("\n")
+
+const PROBLEMS = {
+  "missing-section": "The PR description has no `## Demo video` section.",
+  "duplicate-section": "Keep only one `## Demo video` heading.",
+  "missing-choice": "The `## Demo video` section needs a video link or a no-impact declaration.",
+  "pending-upload": "Replace the pending upload placeholder.",
+  "conflicting-options": "Choose either a video or a no-impact declaration.",
+  "duplicate-declaration": "Keep only one `No UX/UI impact:` declaration.",
+  "invalid-motivation": "The no-impact declaration needs a reason on the same line.",
+}
 
 export function formatResult(result) {
   if (result.ok) {
-    return `Demo video found: ${result.links.join(", ")}`
+    return result.links.length > 0
+      ? `Demo video found: ${result.links.join(", ")}`
+      : "No UX/UI impact declared with a reason."
   }
-  const problem =
-    result.reason === "missing-section"
-      ? "The PR description has no `## Demo video` section."
-      : "The `## Demo video` section does not contain a video link."
-  return `${problem}\n\n${HOW_TO_FIX}`
+  return `${PROBLEMS[result.reason]}\n\n${HOW_TO_FIX}`
 }
 
 // True when the module at `moduleUrl` is the script node was started with.
@@ -169,7 +209,7 @@ async function main() {
   } else {
     const [problem, ...rest] = formatResult(result).split("\n")
     // `::error::` makes GitHub show the problem as an annotation on the run.
-    console.log(`::error title=Demo video missing::${problem}`)
+    console.log(`::error title=Demo video section invalid::${problem}`)
     console.log(rest.join("\n"))
     process.exitCode = 1
   }
