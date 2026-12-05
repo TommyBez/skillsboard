@@ -5,6 +5,8 @@ import { createServer } from "node:http"
 import { fileURLToPath } from "node:url"
 import { test } from "node:test"
 
+import { parse as parseYaml } from "yaml"
+
 import {
   checkDemoVideo,
   isVideoUrl,
@@ -388,11 +390,18 @@ test("a ready PR passes when the live description gives a no-impact reason", asy
   assert.match(run.stdout, /No UX\/UI impact declared with a reason/)
 })
 
-test("the workflow skips drafts except on re-runs and runs on ready_for_review", async () => {
+test("the workflow uses the base checker and skips drafts except on re-runs", async () => {
   const workflow = await readFile(
     new URL("../.github/workflows/pr-demo-video.yml", import.meta.url),
     "utf8",
   )
   assert.match(workflow, /types: \[opened, edited, synchronize, reopened, ready_for_review\]/)
   assert.match(workflow, /if: github\.event\.pull_request\.draft == false \|\| github\.run_attempt > 1/)
+
+  const fetchStep = parseYaml(workflow).jobs["demo-video"].steps.find(
+    (step) => step.name === "Fetch checker script",
+  )
+  assert.equal(fetchStep?.env?.BASE_SHA, "${{ github.event.pull_request.base.sha }}")
+  assert.match(fetchStep.run, /^git -C checker fetch .+ "\$BASE_SHA"$/m)
+  assert.doesNotMatch(fetchStep.run, /\$(?:GITHUB_SHA\b|\{GITHUB_SHA\})/)
 })
