@@ -25,9 +25,11 @@ jobs:
       # since the repository is public. Use the event's base commit so changes
       # to the checker in the PR cannot affect its own validation.
       - name: Fetch checker script
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           git init -q checker
-          git -C checker fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "${{ github.event.pull_request.base.sha }}"
+          git -C checker fetch -q --depth=1 --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$BASE_SHA"
           git -C checker checkout -q FETCH_HEAD -- scripts/check-pr-demo-video.mjs
 
       # The script reads the description as it is now from the API, not the
