@@ -7,9 +7,11 @@ import {
   MEDIA_RELEASE_TAG,
   MEDIA_REPOSITORY,
   NEXT_SECTION_HEADING,
+  PENDING_LINE,
   SECTION_HEADING,
   VIDEO_EXTENSION,
   checkDemoVideo,
+  formatResult,
   isEntryPoint,
 } from "./check-pr-demo-video.mjs"
 
@@ -21,11 +23,11 @@ import {
 // --dry-run only reads: it prints the asset name and URL it would use and
 // stops before creating, uploading or editing anything.
 //
-// Open the PR as a draft (the check skips drafts), run this, then mark the PR
-// ready: ready_for_review runs the check against the linked video.
+// When UX/UI may be affected, or in doubt, open a draft, run this, then mark
+// the PR ready. For PRs without UX/UI impact, use a reasoned declaration
+// under `## Demo video` as shown in the PR template.
 
 const RELEASE_NOTES = "Container for PR demo videos, not a release"
-const PENDING_LINE = /^[ \t]*pending upload\b/i
 const ASSET_BASENAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const USAGE = "Usage: pnpm pr:video [--dry-run] <pr-number> <file>"
 
@@ -189,6 +191,11 @@ async function main(argv) {
   }
   const assetName = assetNameFor(pr, pullRequest.headRefOid, file)
   const url = assetUrlFor(assetName)
+  const { body, action } = linkDemoVideo(pullRequest.body, url)
+  const result = checkDemoVideo(body)
+  if (!result.ok) {
+    throw new Error(formatResult(result))
+  }
 
   if (dryRun) {
     const release = viewRelease()
@@ -197,7 +204,7 @@ async function main(argv) {
     console.log(`  release: ${release ? `${MEDIA_RELEASE_TAG} exists` : `${MEDIA_RELEASE_TAG} would be created`}`)
     console.log(`  asset:   ${assetName}${taken ? " (already exists: a real run would refuse)" : ""}`)
     console.log(`  url:     ${url}`)
-    console.log(`  description: ${linkDemoVideo(pullRequest.body, url).action}`)
+    console.log(`  description: ${action}`)
     console.log(`  draft:   ${pullRequest.isDraft ? "yes" : "no"}`)
     console.log("Nothing was created, uploaded or edited.")
     if (taken) process.exitCode = 1
@@ -227,10 +234,6 @@ async function main(argv) {
   const status = await assertReachable(url)
   console.log(`Asset reachable (${status}): ${url}`)
 
-  const { body, action } = linkDemoVideo(pullRequest.body, url)
-  if (!checkDemoVideo(body).ok) {
-    throw new Error("The updated description would still fail the demo video check.")
-  }
   if (action !== "unchanged") {
     const bodyDirectory = mkdtempSync(join(tmpdir(), "pr-demo-video-body-"))
     try {

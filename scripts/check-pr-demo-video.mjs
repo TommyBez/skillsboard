@@ -1,13 +1,14 @@
 import { realpathSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-// Checks that a pull request body has a `## Demo video` section that links a
-// video. In CI the body is read from the GitHub API at run time (PR_NUMBER);
+// Checks that `## Demo video` links a video or explains why UX/UI is unaffected.
+// In CI the body is read from the GitHub API at run time (PR_NUMBER);
 // locally it comes from the PR_BODY environment variable. Either way the
 // untrusted text never passes through a shell script.
 
 export const SECTION_HEADING = /^##[ \t]+demo video[ \t]*#*[ \t]*$/i
 export const NEXT_SECTION_HEADING = /^#{1,2}[ \t]/
+export const PENDING_LINE = /^[ \t]*pending upload\b/i
 export const VIDEO_EXTENSION = /\.(mp4|webm|mov)$/i
 export const MEDIA_REPOSITORY = "TommyBez/skillsboard"
 export const MEDIA_RELEASE_TAG = "pr-media"
@@ -19,6 +20,8 @@ const MEDIA_RELEASE_PATH = new RegExp(
 // Hosts such as github.com.evil.example that only pretend to be GitHub.
 const GITHUB_LOOKALIKE_HOST = /(^|\.)github\.com\./i
 const URL_CANDIDATE = /https:\/\/[^\s<>()[\]"'`]+/gi
+const NO_IMPACT_LINE = /^No UX\/UI impact(?:[ \t]*:(.*))?$/i
+const MOTIVATION_PLACEHOLDER = /^(?:\[explain why\]|TBD|TODO|N\/A)$/i
 
 export function findDemoVideoSection(body) {
   // HTML comments hold the template's guidance, so their contents never count.
@@ -69,32 +72,55 @@ export function checkDemoVideo(body) {
     return { ok: false, reason: "missing-section", links: [] }
   }
   const links = findDemoVideoLinks(section)
+  const lines = section.split("\n").map((line) => line.trim()).filter(Boolean)
+  if (lines.some((line) => PENDING_LINE.test(line))) {
+    return { ok: false, reason: "pending-upload", links }
+  }
+  const declaration = lines.map((line) => line.match(NO_IMPACT_LINE)).find(Boolean)
+  if (declaration) {
+    if (links.length > 0) {
+      return { ok: false, reason: "conflicting-options", links }
+    }
+    const motivation = declaration[1]?.trim() ?? ""
+    if (lines.length !== 1 || !/[\p{L}\p{N}]/u.test(motivation) || MOTIVATION_PLACEHOLDER.test(motivation)) {
+      return { ok: false, reason: "invalid-motivation", links }
+    }
+    return { ok: true, reason: null, links }
+  }
   if (links.length === 0) {
-    return { ok: false, reason: "missing-link", links }
+    return { ok: false, reason: "missing-choice", links }
   }
   return { ok: true, reason: null, links }
 }
 
 const HOW_TO_FIX = [
-  "Add a hosted demo video link under the `## Demo video` heading of the PR description, before the next `## ` heading.",
+  "Under `## Demo video`, replace any placeholder with exactly one option:",
+  "  - If the change may affect UX/UI, link a hosted demo video. When in doubt, record one.",
+  "  - Otherwise, write `No UX/UI impact: [explain why]` with your reason on the same line.",
   "Accepted links:",
   "  - an https URL ending in .mp4, .webm or .mov (a query string is fine)",
   "  - a GitHub upload: https://github.com/user-attachments/assets/...",
   "    (drag the video file into the PR description editor to get one)",
   `  - a pr-media asset: https://github.com/${MEDIA_REPOSITORY}/releases/download/${MEDIA_RELEASE_TAG}/<file>.webm`,
   "    (run `pnpm pr:video <pr-number> <file>` to upload and link one)",
-  "Links inside <!-- HTML comments --> are ignored.",
+  "HTML comments are ignored.",
 ].join("\n")
+
+const PROBLEMS = {
+  "missing-section": "The PR description has no `## Demo video` section.",
+  "missing-choice": "The `## Demo video` section needs a video link or a no-impact declaration.",
+  "pending-upload": "Replace the pending upload placeholder.",
+  "conflicting-options": "Choose either a video or a no-impact declaration.",
+  "invalid-motivation": "Use a single `No UX/UI impact: ...` line and explain why.",
+}
 
 export function formatResult(result) {
   if (result.ok) {
-    return `Demo video found: ${result.links.join(", ")}`
+    return result.links.length > 0
+      ? `Demo video found: ${result.links.join(", ")}`
+      : "No UX/UI impact declared with a reason."
   }
-  const problem =
-    result.reason === "missing-section"
-      ? "The PR description has no `## Demo video` section."
-      : "The `## Demo video` section does not contain a video link."
-  return `${problem}\n\n${HOW_TO_FIX}`
+  return `${PROBLEMS[result.reason]}\n\n${HOW_TO_FIX}`
 }
 
 // True when the module at `moduleUrl` is the script node was started with.
@@ -169,7 +195,7 @@ async function main() {
   } else {
     const [problem, ...rest] = formatResult(result).split("\n")
     // `::error::` makes GitHub show the problem as an annotation on the run.
-    console.log(`::error title=Demo video missing::${problem}`)
+    console.log(`::error title=Demo video section invalid::${problem}`)
     console.log(rest.join("\n"))
     process.exitCode = 1
   }
