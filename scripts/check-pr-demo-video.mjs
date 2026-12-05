@@ -20,23 +20,29 @@ const MEDIA_RELEASE_PATH = new RegExp(
 // Hosts such as github.com.evil.example that only pretend to be GitHub.
 const GITHUB_LOOKALIKE_HOST = /(^|\.)github\.com\./i
 const URL_CANDIDATE = /https:\/\/[^\s<>()[\]"'`]+/gi
-const NO_IMPACT_LINE = /^No UX\/UI impact(?:[ \t]*:(.*))?$/i
-const MOTIVATION_PLACEHOLDER = /^(?:\[explain why\]|TBD|TODO|N\/A)$/i
+const NO_IMPACT_LINE = /^(?:[-*+][ \t]+)?(?:\*\*|__|`+)?No UX\/UI impact(?:\*\*|__|`+)?(?:[ \t]*:(.*))?$/i
+const MOTIVATION_PLACEHOLDERS = new Set([
+  "explain why", "tbd", "todo", "n a", "none", "x", "pending upload",
+])
 
-export function findDemoVideoSection(body) {
+function readDemoVideoSection(body) {
   // HTML comments hold the template's guidance, so their contents never count.
   const lines = String(body ?? "")
     .replace(/<!--[\s\S]*?(-->|$)/g, "")
     .split(/\r?\n/)
   const start = lines.findIndex((line) => SECTION_HEADING.test(line.trim()))
-  if (start === -1) return null
+  if (start === -1) return { reason: "missing-section" }
 
+  const remaining = lines.slice(start + 1)
+  if (remaining.some((line) => SECTION_HEADING.test(line.trim()))) {
+    return { reason: "duplicate-section" }
+  }
   const section = []
-  for (const line of lines.slice(start + 1)) {
+  for (const line of remaining) {
     if (NEXT_SECTION_HEADING.test(line.trimStart())) break
     section.push(line)
   }
-  return section.join("\n")
+  return { section: section.join("\n") }
 }
 
 export function isVideoUrl(candidate) {
@@ -67,22 +73,28 @@ export function findDemoVideoLinks(section) {
 }
 
 export function checkDemoVideo(body) {
-  const section = findDemoVideoSection(body)
-  if (section === null) {
-    return { ok: false, reason: "missing-section", links: [] }
+  const { section, reason } = readDemoVideoSection(body)
+  if (reason) {
+    return { ok: false, reason, links: [] }
   }
   const links = findDemoVideoLinks(section)
   const lines = section.split("\n").map((line) => line.trim()).filter(Boolean)
   if (lines.some((line) => PENDING_LINE.test(line))) {
     return { ok: false, reason: "pending-upload", links }
   }
-  const declaration = lines.map((line) => line.match(NO_IMPACT_LINE)).find(Boolean)
-  if (declaration) {
+  const declarations = lines.map((line) => line.match(NO_IMPACT_LINE)).filter(Boolean)
+  if (declarations.length > 0) {
     if (links.length > 0) {
       return { ok: false, reason: "conflicting-options", links }
     }
-    const motivation = declaration[1]?.trim() ?? ""
-    if (lines.length !== 1 || !/[\p{L}\p{N}]/u.test(motivation) || MOTIVATION_PLACEHOLDER.test(motivation)) {
+    if (declarations.length > 1) {
+      return { ok: false, reason: "duplicate-declaration", links }
+    }
+    const motivation = (declarations[0][1] ?? "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()
+    if (!/\p{L}/u.test(motivation) || MOTIVATION_PLACEHOLDERS.has(motivation)) {
       return { ok: false, reason: "invalid-motivation", links }
     }
     return { ok: true, reason: null, links }
@@ -108,10 +120,12 @@ const HOW_TO_FIX = [
 
 const PROBLEMS = {
   "missing-section": "The PR description has no `## Demo video` section.",
+  "duplicate-section": "Keep only one `## Demo video` heading.",
   "missing-choice": "The `## Demo video` section needs a video link or a no-impact declaration.",
   "pending-upload": "Replace the pending upload placeholder.",
   "conflicting-options": "Choose either a video or a no-impact declaration.",
-  "invalid-motivation": "Use a single `No UX/UI impact: ...` line and explain why.",
+  "duplicate-declaration": "Keep only one `No UX/UI impact:` declaration.",
+  "invalid-motivation": "The no-impact declaration needs a reason on the same line.",
 }
 
 export function formatResult(result) {

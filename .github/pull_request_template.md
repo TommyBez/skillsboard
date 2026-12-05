@@ -25,7 +25,7 @@
 ## Demo video
 
 <!-- Replace "Pending upload" with one of these options:
-- If UX/UI may be affected, link a demo video. When in doubt, record one. Run `pnpm pr:video <pr-number> <file>` to upload it to the `pr-media` prerelease and replace the placeholder.
+- If UX/UI may be affected, link a demo video. When in doubt, record one. Open the PR as a draft until the video is linked. Drag the video into the editor, paste an HTTPS .mp4/.webm/.mov link, or run `pnpm pr:video <pr-number> <file>` to upload to `pr-media` and replace the placeholder.
 - If UX/UI is unaffected, write `No UX/UI impact: [explain why]` with your reason on the same line.
 -->
 

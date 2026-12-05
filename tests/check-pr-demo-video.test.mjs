@@ -18,6 +18,7 @@ const scriptPath = fileURLToPath(
 )
 const video = "https://github.com/TommyBez/skillsboard/releases/download/pr-media/pr-214-1a88034-demo.webm"
 const noImpact = "No UX/UI impact: This change only updates the pull request check."
+const claudeFooter = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
 
 function body(demoSection, after = "## Risk\n\nLow.") {
   return `## What\n\nA change.\n\n## Demo video\n\n${demoSection}\n\n${after}\n`
@@ -69,6 +70,15 @@ const validBodies = {
   ),
   "the section at the end of the body":
     "## What\n\nx\n\n## Demo video\n\nhttps://example.com/demo.mp4",
+  "a no-impact declaration": body(noImpact),
+  "a lowercase no-impact declaration": body(noImpact.toLowerCase()),
+  "a mixed-case no-impact declaration": body("nO Ux/uI ImPaCt: Backend logging only."),
+  "a no-impact declaration without a space after the colon": body(noImpact.replace(": ", ":")),
+  "a no-impact declaration with CRLF line endings": body(noImpact).replaceAll("\n", "\r\n"),
+  "a no-impact declaration followed by the Claude Code footer": body(noImpact, claudeFooter),
+  "a no-impact declaration in a bullet": body(`- ${noImpact}`),
+  "a bold no-impact label": body(noImpact.replace("No UX/UI impact:", "**No UX/UI impact:**")),
+  "a no-impact label in backticks": body(noImpact.replace("No UX/UI impact:", "`No UX/UI impact:`")),
 }
 
 const invalidBodies = {
@@ -114,7 +124,11 @@ const invalidBodies = {
   ],
   "two waiver declarations": [
     body(`${noImpact}\n${noImpact}`),
-    "invalid-motivation",
+    "duplicate-declaration",
+  ],
+  "two Demo video headings": [
+    body(noImpact, `## demo video\n\n${video}`),
+    "duplicate-section",
   ],
   "both a video and a waiver": [
     body(`${video}\n${noImpact}`),
@@ -122,6 +136,14 @@ const invalidBodies = {
   ],
   "a video and an incomplete waiver": [
     body(`${video}\nNo UX/UI impact:`),
+    "conflicting-options",
+  ],
+  "a video after the waiver and footer in the same section": [
+    body(noImpact, `${claudeFooter}\n\n${video}`),
+    "conflicting-options",
+  ],
+  "a video and a Markdown-formatted waiver": [
+    body(`${video}\n- **No UX/UI impact:** Backend logging only.`),
     "conflicting-options",
   ],
   "an http link": [body("http://example.com/demo.mp4"), "missing-choice"],
@@ -194,7 +216,7 @@ for (const [name, prBody] of Object.entries(validBodies)) {
   test(`passes with ${name}`, () => {
     const result = checkDemoVideo(prBody)
     assert.equal(result.ok, true, JSON.stringify(result))
-    assert.ok(result.links.length > 0)
+    assert.equal(result.reason, null)
   })
 }
 
@@ -203,6 +225,15 @@ for (const [name, [prBody, reason]] of Object.entries(invalidBodies)) {
     const result = checkDemoVideo(prBody)
     assert.equal(result.ok, false)
     assert.equal(result.reason, reason)
+  })
+}
+
+for (const motivation of [
+  "[explain why].", "`[explain why]`", "explain why", "(explain why)", "<explain why>",
+  "TBD", "TODO", "N/A", "TBD.", "n/a.", "none", "x", "Pending upload", "...?!", "🚀✨",
+]) {
+  test(`rejects ${JSON.stringify(motivation)} as the no-impact reason`, () => {
+    assert.equal(checkDemoVideo(body(`No UX/UI impact: ${motivation}`)).reason, "invalid-motivation")
   })
 }
 
@@ -244,6 +275,12 @@ test("the script exits 1 when PR_BODY is unset", () => {
   const run = runScript(undefined)
   assert.equal(run.status, 1)
   assert.match(run.stdout, /no `## Demo video` section/)
+})
+
+test("the script reports a missing reason even when there is a footer", () => {
+  const run = runScript(body("No UX/UI impact:", claudeFooter))
+  assert.equal(run.status, 1)
+  assert.match(run.stdout, /The no-impact declaration needs a reason on the same line\./)
 })
 
 test("the script exits 0 when PR_BODY links a video", () => {
