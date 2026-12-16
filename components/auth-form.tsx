@@ -8,6 +8,7 @@ import { authClient } from "@/lib/auth-client"
 import { captureAnalyticsEvent } from "@/lib/analytics-client"
 import { syncPostHogIdentity } from "@/lib/posthog-client"
 import {
+  CLAUDE_CLIENT_ANALYTICS_EVENT,
   CLAUDE_ERROR_PARAM,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ID,
@@ -120,8 +121,8 @@ export function AuthForm({
     setError("")
     // On both pages: Claude creates the account whichever one the person started from.
     captureAnalyticsEvent(
-      "signup_form_submitted",
-      { method: "claude", signup_context: signupContext },
+      CLAUDE_CLIENT_ANALYTICS_EVENT,
+      { method: "claude", signup_context: signupContext, page: mode },
       { send_instantly: true },
     )
 

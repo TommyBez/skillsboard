@@ -88,6 +88,14 @@ async function breakPendingLink(sub: string) {
   expect(rowCount).toBe(1)
 }
 
+async function expirePendingLink(sub: string) {
+  const { rowCount } = await pool.query(
+    "UPDATE \"verification\" SET \"expiresAt\" = now() - interval '1 minute' WHERE id LIKE 'claude-otp:%' AND value::jsonb->>'sub' = $1",
+    [sub],
+  )
+  expect(rowCount).toBe(1)
+}
+
 /** Gives the Claude account to another person while the code is on its way. */
 async function connectToSomeoneElse(sub: string) {
   const otherId = await createUser(identity("ui-other").email)
@@ -325,6 +333,11 @@ for (const { outcome, interfere, message } of [
     outcome: "the code worked but Claude could not be connected",
     interfere: breakPendingLink,
     message: claudeOtpLinkErrorMessage("provider_error") ?? "",
+  },
+  {
+    outcome: "the pending connection expired",
+    interfere: expirePendingLink,
+    message: claudeOtpLinkErrorMessage("intent_unavailable") ?? "",
   },
 ]) {
   for (const destination of ["returnTo", "MCP"] as const) {

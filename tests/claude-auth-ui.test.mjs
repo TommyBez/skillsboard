@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 
 import "./helpers/register-app-aliases.mjs"
@@ -37,6 +38,10 @@ test("a failed link after the code never says the sign-in failed", () => {
     "We couldn’t connect your Claude account. You can try again the next time you sign in.",
   )
   assert.equal(claudeOtpLinkErrorMessage("already_linked_other_user"), claudeAuthErrorMessages.already_linked_other_user)
+  assert.equal(
+    claudeOtpLinkErrorMessage("intent_unavailable"),
+    "Your Claude link expired. Sign in with Claude again to connect it.",
+  )
   assert.equal(claudeOtpLinkErrorMessage("toString"), null)
   assert.equal(claudeOtpLinkErrorMessage(null), null)
 })
@@ -46,4 +51,16 @@ test("a Claude error never joins the MCP request it returned to", () => {
   const failed = { ...request, error: "access_denied" }
   assert.equal(getOAuthQueryString(failed), getOAuthQueryString(request))
   assert.equal(getOAuthAuthorizeContinuePath(failed), getOAuthAuthorizeContinuePath(request))
+})
+
+test("the click is reported from both pages, and the outcome only by the server", async () => {
+  const authForm = await readFile(new URL("../components/auth-form.tsx", import.meta.url), "utf8")
+  const start = authForm.indexOf("async function handleClaudeSignIn")
+  const beforeRequest = authForm.slice(start, authForm.indexOf("authClient.signIn", start))
+  assert.match(
+    beforeRequest,
+    /CLAUDE_CLIENT_ANALYTICS_EVENT,\s*\{ method: "claude", signup_context: signupContext, page: mode \}/,
+  )
+  assert.doesNotMatch(beforeRequest, /isSignUp/)
+  assert.doesNotMatch(authForm, /"user_signed_(?:in|up)",\s*\{ method: "claude"/)
 })
