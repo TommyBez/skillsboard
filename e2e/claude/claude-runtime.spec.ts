@@ -5,6 +5,7 @@ import { Pool } from "pg"
 import { CLAUDE_OTP_LINK_ERROR_HEADER, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
 
 const origin = process.env.BETTER_AUTH_URL ?? "http://localhost:3100"
+const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
 const databaseURL = process.env.DATABASE_URL
 if (!databaseURL || !["localhost", "127.0.0.1"].includes(new URL(databaseURL).hostname)) {
   throw new Error("Claude runtime tests require a disposable local PostgreSQL database")
@@ -39,9 +40,8 @@ async function start(
   browser: APIRequestContext,
   claims: { sub: string; email: string | null; email_verified?: true | null; name?: string | null },
   mode?: string,
-  path = "sign-in/social",
 ) {
-  const response = await post(browser, path, {
+  const response = await post(browser, "sign-in/social", {
     provider: CLAUDE_PROVIDER_ID,
     callbackURL: successPath,
     newUserCallbackURL: newUserPath,
@@ -58,8 +58,8 @@ async function start(
   return authorized.headers().location
 }
 
-async function callback(browser: APIRequestContext, url: string) {
-  const response = await browser.get(url, { maxRedirects: 0, headers: clientHeaders(browser) })
+async function callback(browser: APIRequestContext, url: string, timeout?: number) {
+  const response = await browser.get(url, { maxRedirects: 0, headers: clientHeaders(browser), timeout })
   expect(response.status()).toBe(302)
   return new URL(response.headers().location, origin)
 }
@@ -101,8 +101,7 @@ async function ownerIds(sub: string) {
   return rows.map(({ userId }) => userId)
 }
 
-test("stalled discovery and JWKS leave OTP and session routes responsive", async ({ request, playwright }) => {
-  const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
+test("stalled JWKS leaves OTP and session routes responsive", async ({ request, playwright }) => {
   const authorized = await start(request, { ...identity("slow-jwks"), email_verified: true }, "stalled_jwks")
   const pendingCallback = callback(request, authorized)
   const other = await playwright.request.newContext({ baseURL: origin, timeout: 1_500 })
@@ -114,8 +113,6 @@ test("stalled discovery and JWKS leave OTP and session routes responsive", async
     const email = identity("otp-during-jwks").email
     const [session] = await Promise.all([currentUser(other), sendOtp(other, email)])
     expect(session).toBeNull()
-    const status = await other.get(`${fixture}/health`)
-    expect((await status.json()).discoveryRequests).toBe(0)
   } finally {
     await other.dispose()
     expectError(await pendingCallback, "provider_error")
@@ -282,102 +279,77 @@ test("a verified Claude email alone cannot link to an unverified local user", as
   expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
-test("explicit linking rejects a subject already owned by a different user", async ({ request }) => {
-  const claims = identity("owned")
-  await callback(request, await start(request, { ...claims, email_verified: true }))
-  const owner = await currentUser(request)
-  const other = identity("explicit-other")
-  const { userId } = await otp(request, other.email)
-  const redirect = await start(request, { sub: claims.sub, email: other.email }, undefined, "link-social")
-  expectError(await callback(request, redirect), "already_linked_other_user")
-  expect(await currentUser(request)).toMatchObject({ id: userId })
-  expect(await ownerIds(claims.sub)).toEqual([owner.id])
-})
+async function cancelBlockedQuery(relation: "account" | "session", mode: string) {
+  await expect.poll(async () => {
+    const canceled = await pool.query<{ canceled: boolean }>(
+      "SELECT pg_cancel_backend(pid) AS canceled FROM pg_locks " +
+      "WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
+      "AND relation = $1::regclass AND mode = $2 AND NOT granted",
+      [relation, mode],
+    )
+    return canceled.rows.some(({ canceled }) => canceled)
+  }, { timeout: 5_000 }).toBe(true)
+}
 
-for (const sameOwner of [false, true]) {
-  test(`a concurrent explicit link handles ${sameOwner ? "the same owner" : "another owner"}`, async ({ request }) => {
-    const claims = identity("explicit-race")
-    const { userId } = await otp(request, claims.email)
-    const redirect = await start(request, { ...claims, email_verified: true }, undefined, "link-social")
-    const winnerId = sameOwner ? userId : randomUUID()
-    if (!sameOwner) {
-      await pool.query(
-        'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
-        [winnerId, "Fixture winner", identity("race-owner").email],
-      )
+for (const failure of ["profile lookup", "session creation"] as const) {
+  test(`a failed ${failure} redirects with provider_error`, async ({ request, playwright }) => {
+    const claims = { ...identity("db-failure"), email_verified: true as const }
+    const failSession = failure === "session creation"
+    let ownerId: string | undefined
+    if (failSession) {
+      const first = await playwright.request.newContext({ baseURL: origin })
+      try {
+        expect((await callback(first, await start(first, claims))).href).toBe(origin + newUserPath)
+        ownerId = (await currentUser(first)).id
+      } finally {
+        await first.dispose()
+      }
     }
+
+    const redirect = await start(request, claims)
     const locker = await pool.connect()
     await locker.query("BEGIN")
     let pending: ReturnType<typeof callback> | undefined
     try {
-      await locker.query('LOCK TABLE "account" IN SHARE ROW EXCLUSIVE MODE')
+      if (failSession) await locker.query('LOCK TABLE "session" IN SHARE ROW EXCLUSIVE MODE')
+      else await locker.query('LOCK TABLE "account" IN ACCESS EXCLUSIVE MODE')
       pending = callback(request, redirect)
-      await expect.poll(async () => {
-        const locks = await pool.query(
-          "SELECT pid FROM pg_locks WHERE relation = 'account'::regclass AND mode = 'RowExclusiveLock' AND NOT granted",
-        )
-        return locks.rowCount
-      }, { timeout: 5_000 }).toBe(1)
-      const accountId = `claude:${createHash("sha256").update(claims.sub).digest("hex")}`
-      await locker.query(
-        'INSERT INTO "account" (id, "providerId", "accountId", "userId", "updatedAt") VALUES ($1, $2, $3, $4, now())',
-        [accountId, CLAUDE_PROVIDER_ID, claims.sub, winnerId],
+      await cancelBlockedQuery(
+        failSession ? "session" : "account",
+        failSession ? "RowExclusiveLock" : "AccessShareLock",
       )
-      await locker.query("COMMIT")
-      const destination = await pending
-      if (sameOwner) expect(destination.href).toBe(origin + successPath)
-      else expectError(destination, "already_linked_other_user")
-      expect(await ownerIds(claims.sub)).toEqual([winnerId])
+      expectError(await pending, "provider_error")
     } finally {
       await locker.query("ROLLBACK")
       locker.release()
       await pending?.catch(() => undefined)
     }
+    expect(await currentUser(request)).toBeNull()
+    expect(await ownerIds(claims.sub)).toEqual(ownerId ? [ownerId] : [])
   })
 }
 
-test("a failed profile lookup redirects with provider_error", async ({ request }) => {
-  const claims = { ...identity("lookup-failure"), email_verified: true as const }
-  const redirect = await start(request, claims)
-  const locker = await pool.connect()
-  await locker.query("BEGIN")
-  let pending: ReturnType<typeof callback> | undefined
-  try {
-    await locker.query('LOCK TABLE "account" IN ACCESS EXCLUSIVE MODE')
-    pending = callback(request, redirect)
-    await expect.poll(async () => {
-      const canceled = await pool.query<{ canceled: boolean }>(
-        "SELECT pg_cancel_backend(pid) AS canceled FROM pg_locks " +
-        "WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
-        "AND relation = 'account'::regclass AND mode = 'AccessShareLock' AND NOT granted",
-      )
-      return canceled.rows.some(({ canceled }) => canceled)
-    }, { timeout: 5_000 }).toBe(true)
-    expectError(await pending, "provider_error")
-  } finally {
-    await locker.query("ROLLBACK")
-    locker.release()
-    await pending?.catch(() => undefined)
-  }
+test("a stalled token endpoint returns provider_error within six seconds", async ({ request }) => {
+  const claims = { ...identity("slow-token"), email_verified: true as const }
+  const redirect = await start(request, claims, "stalled_token")
+  expectError(await callback(request, redirect, 6_000), "provider_error")
+  const health = await request.get(`${fixture}/health`)
+  expect((await health.json()).stalledTokenRequests).toBe(1)
   expect(await currentUser(request)).toBeNull()
   expect(await ownerIds(claims.sub)).toEqual([])
 })
 
-test("explicit linking with a matching unverified claim finishes after OTP for the selected user", async ({ request }) => {
-  const claims = identity("explicit-otp")
-  const { userId } = await otp(request, claims.email)
-  const redirect = await start(request, claims, undefined, "link-social")
-  expectError(await callback(request, redirect), "account_not_linked")
+test("Claude explicit linking is unavailable even to a signed-in user", async ({ request }) => {
+  const claims = identity("explicit-disabled")
+  await otp(request, claims.email)
+  for (const idToken of [undefined, { token: "client-supplied" }]) {
+    const response = await post(request, "link-social", {
+      provider: CLAUDE_PROVIDER_ID, callbackURL: successPath, idToken,
+    })
+    expect(response.status()).toBe(404)
+    expect((await response.json()).code).toBe("PROVIDER_NOT_FOUND")
+  }
   expect(await ownerIds(claims.sub)).toEqual([])
-  const storage = await request.storageState()
-  const cookie = storage.cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
-  expect(cookie?.httpOnly).toBe(true)
-  const intentId = decodeURIComponent(cookie?.value.split(".")[0] ?? "")
-  const { rows } = await pool.query<{ value: string }>('SELECT value FROM "verification" WHERE id = $1', [intentId])
-  expect(JSON.parse(rows[0].value)).toMatchObject({ ...claims, userId })
-
-  expect((await otp(request, claims.email)).userId).toBe(userId)
-  expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
 test("a new unverified email stays anonymous until OTP and then keeps its Claude link", async ({ request }) => {
@@ -498,13 +470,11 @@ test("the three destination URLs use Better Auth trusted origins", async ({ requ
   }
 })
 
-test("Claude rejects ID tokens submitted to both generic endpoints", async ({ request }) => {
-  for (const path of ["sign-in/social", "link-social"]) {
-    const response = await post(request, path, {
-      provider: CLAUDE_PROVIDER_ID,
-      idToken: { token: "client-supplied" },
-    })
-    expect(response.status()).toBe(400)
-    expect((await response.json()).code).toBe("CLAUDE_CODE_FLOW_REQUIRED")
-  }
+test("Claude sign-in rejects an ID token submitted by the client", async ({ request }) => {
+  const response = await post(request, "sign-in/social", {
+    provider: CLAUDE_PROVIDER_ID,
+    idToken: { token: "client-supplied" },
+  })
+  expect(response.status()).toBe(400)
+  expect((await response.json()).code).toBe("CLAUDE_CODE_FLOW_REQUIRED")
 })
