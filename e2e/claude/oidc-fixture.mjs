@@ -99,6 +99,13 @@ const server = createServer(async (request, response) => {
         record.mode === "token_error") {
       return json(response, 400, { error: "invalid_grant" })
     }
+    if (record.mode === "malformed_token") {
+      response.writeHead(200, { "content-type": "application/json" })
+      return response.end("CLAUDE_FIXTURE_TOKEN_BODY_MUST_NOT_BE_LOGGED")
+    }
+    if (record.mode === "invalid_token_shape") {
+      return json(response, 200, ["CLAUDE_FIXTURE_TOKEN_BODY_MUST_NOT_BE_LOGGED"])
+    }
     if (record.mode === "stalled_token") {
       stalledTokenRequests++
       return

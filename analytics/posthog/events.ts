@@ -146,15 +146,18 @@ type NonTeamEventPropertiesMap = {
       | "search_skills"
   }
   signup_form_submitted: {
-    method: "email_otp"
+    method: "email_otp" | "claude"
     signup_context: "new_team" | "team_invitation"
+    page?: ClaudeAuthPage
   }
   user_signed_up: {
     method: "email_otp" | "claude"
     signup_context: "new_team" | "team_invitation"
+    page?: ClaudeAuthPage
   }
   user_signed_in: {
     method: "email_otp" | "claude"
+    page?: ClaudeAuthPage
   }
   claude_account_linked: {
     link_type: "auto_verified_email" | "after_otp"

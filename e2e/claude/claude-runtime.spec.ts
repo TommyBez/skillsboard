@@ -40,6 +40,7 @@ async function start(
   browser: APIRequestContext,
   claims: { sub: string; email: string | null; email_verified?: true | null; name?: string | null },
   mode?: string,
+  options?: { callbackURL?: string; errorCallbackURL?: string; oauth_query?: string },
 ) {
   const response = await post(browser, "sign-in/social", {
     provider: CLAUDE_PROVIDER_ID,
@@ -49,6 +50,7 @@ async function start(
     disableRedirect: true,
     scopes: ["offline_access", "extra"],
     loginHint: JSON.stringify({ claims, mode }),
+    ...options,
   })
   expect(response.status()).toBe(200)
   const { url } = await response.json()
@@ -73,6 +75,35 @@ function expectError(destination: URL, reason: string) {
   expect(destination.searchParams.getAll("error")).toEqual([reason])
   expect(destination.searchParams.has("error_description")).toBe(false)
   expect(destination.href).not.toContain("%40")
+}
+
+async function startMcpAuthorization(browser: APIRequestContext) {
+  const clientRedirect = "http://127.0.0.1:39101/callback"
+  const state = randomUUID()
+  const registration = await post(browser, "oauth2/register", {
+    client_name: "Fixture MCP client",
+    application_type: "native",
+    redirect_uris: [clientRedirect],
+    response_types: ["code"],
+    grant_types: ["authorization_code"],
+    token_endpoint_auth_method: "none",
+    scope: "skills:read",
+  })
+  expect(registration.status()).toBeLessThan(300)
+  const { client_id: clientId } = await registration.json()
+  const challenge = createHash("sha256").update(randomBytes(32)).digest("base64url")
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: clientRedirect,
+    scope: "skills:read",
+    resource: `${origin}/api/mcp`,
+    state,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  })
+  const authorization = await browser.get(`/api/auth/oauth2/authorize?${params}`, { maxRedirects: 0 })
+  return { authorization, clientId, clientRedirect, state }
 }
 
 async function sendOtp(browser: APIRequestContext, email: string) {
@@ -153,6 +184,56 @@ test("new user and returning subject use their respective callback URLs", async 
   }
 })
 
+test("returning Claude sign-in completes an already-consented MCP redirect in the callback", async ({ request, playwright }) => {
+  const claims = { ...identity("mcp-return"), email_verified: true as const }
+  const first = await playwright.request.newContext({ baseURL: origin })
+  let ownerId: string
+  try {
+    await callback(first, await start(first, claims))
+    ownerId = (await currentUser(first)).id
+  } finally {
+    await first.dispose()
+  }
+
+  const { authorization, clientId, clientRedirect, state } = await startMcpAuthorization(request)
+  expect(authorization.status()).toBe(302)
+  const login = new URL(authorization.headers().location, origin)
+  expect(login.pathname).toBe("/sign-in")
+  await pool.query(
+    'INSERT INTO "oauthConsent" (id, "userId", "clientId", scopes, resources) VALUES ($1, $2, $3, $4, $5)',
+    [randomUUID(), ownerId, clientId, JSON.stringify(["skills:read"]), JSON.stringify([`${origin}/api/mcp`])],
+  )
+
+  const authorized = await start(request, claims, undefined, {
+    callbackURL: "/library",
+    errorCallbackURL: login.pathname + login.search,
+    oauth_query: login.search.slice(1),
+  })
+  const response = await request.get(authorized, {
+    maxRedirects: 0,
+    headers: { ...clientHeaders(request), accept: "text/html" },
+  })
+  expect(response.status()).toBe(302)
+  const redirect = new URL(response.headers().location)
+  expect(redirect.origin + redirect.pathname).toBe(clientRedirect)
+  expect(redirect.searchParams.get("state")).toBe(state)
+  expect(redirect.searchParams.has("code")).toBe(true)
+  expect(await currentUser(request)).toMatchObject({ id: ownerId })
+
+  const replay = await callback(request, authorized)
+  expect(replay.searchParams.get("error")).toBe("invalid_callback")
+})
+
+test("a Claude denial stays a failure when a session already exists", async ({ request }) => {
+  const claims = identity("denied-with-session")
+  const redirect = await start(request, claims, "access_denied")
+  const { userId } = await otp(request, identity("different-session").email)
+
+  expectError(await callback(request, redirect), "access_denied")
+  expect(await currentUser(request)).toMatchObject({ id: userId })
+  expect(await ownerIds(claims.sub)).toEqual([])
+})
+
 test("name defaults to the email local part; verified emails link to the same user", async ({ request }) => {
   const fresh = identity("name")
   await callback(request, await start(request, { ...fresh, email_verified: true }))
@@ -168,7 +249,7 @@ test("name defaults to the email local part; verified emails link to the same us
   expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
-for (const mode of ["same_email", "different_email", "expired", "conflict", "tampered_cookie"] as const) {
+for (const mode of ["same_email", "different_email", "expired", "consumed", "conflict", "tampered_cookie"] as const) {
   test(`unverified Claude email falls back to OTP (${mode})`, async ({ request, playwright }) => {
     const setup = await playwright.request.newContext({ baseURL: origin })
     const claims = identity(mode)
@@ -188,6 +269,7 @@ for (const mode of ["same_email", "different_email", "expired", "conflict", "tam
     expect(intentCookie?.httpOnly).toBe(true)
     if (!intentCookie) throw new Error("Missing signed Claude intent cookie")
     expect(intentCookie.value).not.toContain(claims.email)
+    expect(intentCookie.expires).toBeGreaterThan(Date.now() / 1000 + 300)
     const intentId = decodeURIComponent(intentCookie.value.split(".")[0])
     const intent = await pool.query<{ value: string }>(
       'SELECT value FROM "verification" WHERE id = $1', [intentId],
@@ -215,6 +297,10 @@ for (const mode of ["same_email", "different_email", "expired", "conflict", "tam
       await pool.query('UPDATE "verification" SET "expiresAt" = now() WHERE id = $1', [intentId])
     }
 
+    if (mode === "consumed") {
+      await pool.query('DELETE FROM "verification" WHERE id = $1', [intentId])
+    }
+
     const otpEmail = mode === "different_email" ? identity("different").email : claims.email
     const signedIn = mode === "tampered_cookie"
       ? await (async () => {
@@ -229,6 +315,12 @@ for (const mode of ["same_email", "different_email", "expired", "conflict", "tam
       : await otp(request, otpEmail)
     if (mode === "conflict") {
       expect(signedIn.response.headers()[CLAUDE_OTP_LINK_ERROR_HEADER]).toBe("already_linked_other_user")
+    }
+    if (mode === "expired" || mode === "consumed") {
+      expect(signedIn.response.headers()[CLAUDE_OTP_LINK_ERROR_HEADER]).toBe("intent_unavailable")
+      expect(await currentUser(request)).toMatchObject({ id: userId })
+      expect((await request.storageState()).cookies.some(({ name }) => name.endsWith(".claude_otp_intent")))
+        .toBe(false)
     }
     expect(await ownerIds(claims.sub)).toEqual(
       mode === "same_email" ? [userId] : otherOwnerId ? [otherOwnerId] : [],
@@ -279,7 +371,7 @@ test("a verified Claude email alone cannot link to an unverified local user", as
   expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
-async function cancelBlockedQuery(relation: "account" | "session", mode: string) {
+async function cancelBlockedQuery(relation: "account" | "session" | "verification", mode: string) {
   await expect.poll(async () => {
     const canceled = await pool.query<{ canceled: boolean }>(
       "SELECT pg_cancel_backend(pid) AS canceled FROM pg_locks " +
@@ -328,6 +420,26 @@ for (const failure of ["profile lookup", "session creation"] as const) {
     expect(await ownerIds(claims.sub)).toEqual(ownerId ? [ownerId] : [])
   })
 }
+
+test("a failed OAuth state lookup returns to sign-in without a recovered destination", async ({ request }) => {
+  const claims = { ...identity("state-lookup"), email_verified: true as const }
+  const redirect = await start(request, claims)
+  const locker = await pool.connect()
+  await locker.query("BEGIN")
+  let pending: ReturnType<typeof callback> | undefined
+  try {
+    await locker.query('LOCK TABLE "verification" IN ACCESS EXCLUSIVE MODE')
+    pending = callback(request, redirect)
+    await cancelBlockedQuery("verification", "AccessShareLock")
+    expect((await pending).href).toBe(`${origin}/sign-in?error=provider_error`)
+  } finally {
+    await locker.query("ROLLBACK")
+    locker.release()
+    await pending?.catch(() => undefined)
+  }
+  expect(await currentUser(request)).toBeNull()
+  expect(await ownerIds(claims.sub)).toEqual([])
+})
 
 test("a stalled token endpoint returns provider_error within six seconds", async ({ request }) => {
   const claims = { ...identity("slow-token"), email_verified: true as const }
@@ -379,29 +491,7 @@ test("a new unverified email stays anonymous until OTP and then keeps its Claude
   const invitation = await pool.query('SELECT status FROM "invitation" WHERE id = $1', [invitationId])
   expect(invitation.rows[0].status).toBe("pending")
 
-  const clientRedirect = "http://127.0.0.1:39101/callback"
-  const registration = await post(request, "oauth2/register", {
-    client_name: "Fixture MCP client",
-    application_type: "native",
-    redirect_uris: [clientRedirect],
-    response_types: ["code"],
-    grant_types: ["authorization_code"],
-    token_endpoint_auth_method: "none",
-    scope: "skills:read",
-  })
-  expect(registration.status()).toBeLessThan(300)
-  const { client_id: clientId } = await registration.json()
-  const challenge = createHash("sha256").update(randomBytes(32)).digest("base64url")
-  const params = new URLSearchParams({
-    response_type: "code",
-    client_id: clientId,
-    redirect_uri: clientRedirect,
-    scope: "skills:read",
-    resource: `${origin}/api/mcp`,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-  })
-  const authorization = await request.get(`/api/auth/oauth2/authorize?${params}`, { maxRedirects: 0 })
+  const { authorization } = await startMcpAuthorization(request)
   expect(authorization.status()).toBe(302)
   const login = new URL(authorization.headers().location, origin)
   expect(login.origin).toBe(origin)
@@ -433,6 +523,8 @@ for (const [mode, reason] of [
   ["wrong_alg", "provider_error"],
   ["wrong_nonce", "provider_error"],
   ["token_error", "provider_error"],
+  ["malformed_token", "provider_error"],
+  ["invalid_token_shape", "provider_error"],
 ]) {
   test(`OIDC failure ${mode} returns ${reason}`, async ({ request }) => {
     const claims = identity(mode)

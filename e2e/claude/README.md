@@ -20,3 +20,9 @@ pnpm dev
 The OAuth flow uses `POST /api/auth/sign-in/social` with `provider: "claude"`. Use `callbackURL`, `newUserCallbackURL`, and `errorCallbackURL` to carry the app's return paths. The fixture signs in as `claude@skillsboard.invalid` by default. To exercise another profile or an error, pass a JSON-encoded `loginHint`, for example `{"claims":{"sub":"fallback","email":"existing@skillsboard.invalid"}}` to require OTP for a new or existing email. Use the same email for OTP to complete the link. Local development accepts any six-digit OTP after the send step.
 
 The CI suite exercises stalled JWKS and token requests. It starts both services against the MCP runtime job's disposable PostgreSQL 17 database. To run it locally after a build, set the database URL, a throwaway Better Auth secret and `BETTER_AUTH_URL=http://localhost:3100`, then run `pnpm exec playwright test --config playwright.claude.config.ts`.
+
+## UI contract
+
+Use `CLAUDE_CLIENT_ANALYTICS_EVENT` for the Claude button click. The callback records exactly one success event for its new session. It records `user_signed_up` when that callback created the user, and `user_signed_in` otherwise. Keep OTP signup attribution as `email_otp`: when fallback OTP creates the user, the callback has already ended and the OTP hook records `claude_account_linked` with `link_type: "after_otp"` when it assigns the Claude subject.
+
+Read `CLAUDE_OTP_LINK_ERROR_HEADER` from the successful OTP response before continuing to the return destination. `isClaudeOtpLinkError` recognizes `intent_unavailable` for expired or consumed intents. The session is valid and the response clears the signed intent reference. The database intent lasts five minutes. Its opaque cookie lasts thirty minutes so late OTP can still report the outcome.

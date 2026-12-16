@@ -8,7 +8,9 @@ import { db } from "@/lib/db"
 import { account, user, verification } from "@/lib/db/schema"
 
 export const CLAUDE_INTENT_COOKIE = "claude_otp_intent"
-export const CLAUDE_INTENT_TTL = 300
+const CLAUDE_INTENT_TTL = 300
+// Keep the signed reference past the DB expiry so OTP can report a missed link.
+export const CLAUDE_INTENT_COOKIE_TTL = 1800
 
 const intentSchema = z.object({
   sub: z.string().min(1),
@@ -67,7 +69,7 @@ export async function readClaudeOtpIntent(id: string) {
 }
 
 type OtpLinkResult = {
-  status: "linked" | "conflict"
+  status: "linked" | "conflict" | "unavailable"
   page?: ClaudeAuthPage
 }
 
@@ -78,7 +80,7 @@ export function finalizeClaudeOtpIntent(
   return db.transaction(async (tx): Promise<OtpLinkResult | null> => {
     const [row] = await tx.delete(verification).where(liveIntent(id))
       .returning({ value: verification.value })
-    if (!row) return null
+    if (!row) return { status: "unavailable" }
 
     const { sub, email, userId: expectedUserId, page } = intentSchema.parse(JSON.parse(row.value))
     const userId = otpUser.id
