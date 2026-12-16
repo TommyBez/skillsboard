@@ -1,4 +1,4 @@
-import type { ClaudeAuthError, ClaudeOtpLinkError } from "@/lib/claude-auth/contract"
+import { isClaudeOtpLinkError, type ClaudeAuthError, type ClaudeOtpLinkError } from "@/lib/claude-auth/contract"
 
 const notSignedIn = "We couldn’t sign you in with Claude. Try again, or use your email instead."
 
@@ -16,8 +16,9 @@ export const claudeAuthErrorMessages: Record<ClaudeAuthError, string> = {
 const claudeOtpLinkErrorMessages: Record<ClaudeOtpLinkError, string> = {
   provider_error: "We couldn’t connect your Claude account. You can try again the next time you sign in.",
   already_linked_other_user: claudeAuthErrorMessages.already_linked_other_user,
+  intent_unavailable: "Your Claude link expired. Sign in with Claude again to connect it.",
 }
 
 export function claudeOtpLinkErrorMessage(code: string | null): string | null {
-  return Object.entries(claudeOtpLinkErrorMessages).find(([error]) => error === code)?.[1] ?? null
+  return isClaudeOtpLinkError(code) ? claudeOtpLinkErrorMessages[code] : null
 }

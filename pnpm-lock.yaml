@@ -58,7 +58,7 @@ importers:
         specifier: ^4.0.5
         version: 4.0.5
       better-auth:
-        specifier: ^1.7.7
+        specifier: 1.7.7
         version: 1.7.7(drizzle-kit@0.31.10)(drizzle-orm@0.45.3(@types/pg@8.23.1)(@upstash/redis@1.39.0)(kysely@0.29.6)(pg@8.23.1))(next@16.4.3(@babel/core@7.29.7)(@playwright/test@1.62.1)(@types/node@24.10.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       class-variance-authority:
         specifier: ^0.7.1

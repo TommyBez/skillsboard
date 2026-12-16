@@ -6,7 +6,8 @@ import type { NextRequest } from "next/server"
 
 import { getAuthBaseUrl } from "@/lib/auth-environment"
 import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
-import { CLAUDE_PROVIDER_ID, claudeErrorDestination } from "@/lib/claude-auth/contract"
+import { CLAUDE_PROVIDER_ERROR_FALLBACK, CLAUDE_PROVIDER_ID, claudeErrorDestination } from "@/lib/claude-auth/contract"
+import { claudeErrorDiagnostics } from "@/lib/claude-auth/errors"
 import { isClaudeSignInEnabled } from "@/lib/claude-auth/plugin"
 
 export function withClaudeCallbackErrorRedirect(
@@ -23,17 +24,18 @@ export function withClaudeCallbackErrorRedirect(
     try {
       const response = await handle(request)
       if (response.status < 500) return response
+      console.error("Claude OAuth callback failed")
     } catch (error) {
       if (isAPIError(error) && error.statusCode < 500) throw error
+      console.error("Claude OAuth callback failed", claudeErrorDiagnostics(error))
     }
-
-    console.error("Claude OAuth callback failed")
     const baseURL = getAuthBaseUrl() ?? request.nextUrl.origin
     const state = await getOAuthState()
-    const errorURL = state?.serverContext?.provider === CLAUDE_PROVIDER_ID ? state.errorURL : undefined
+    const errorURL = (state?.serverContext?.provider === CLAUDE_PROVIDER_ID ? state.errorURL : undefined) ??
+      CLAUDE_PROVIDER_ERROR_FALLBACK
     captureClaudeFailure("provider_error", claudeAuthPage(errorURL, baseURL),
       (name) => request.cookies.get(name)?.value)
-    const location = claudeErrorDestination(errorURL ?? "/api/auth/error", baseURL, "provider_error")
+    const location = claudeErrorDestination(errorURL, baseURL, "provider_error")
     return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } })
   })
 }

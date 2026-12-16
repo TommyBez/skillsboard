@@ -1,8 +1,5 @@
 import type { ClaudeAuthError, ClaudeAuthPage } from "@/lib/claude-auth/contract"
 
-export type AuthMethod = "email_otp" | "claude"
-export type SignupContext = "new_team" | "team_invitation"
-
 type NonTeamEventPropertiesMap = {
   landing_cta_clicked: {
     destination: "/library" | "/sign-up"
@@ -149,15 +146,18 @@ type NonTeamEventPropertiesMap = {
       | "search_skills"
   }
   signup_form_submitted: {
-    method: AuthMethod
-    signup_context: SignupContext
+    method: "email_otp" | "claude"
+    signup_context: "new_team" | "team_invitation"
+    page?: ClaudeAuthPage
   }
   user_signed_up: {
-    method: AuthMethod
-    signup_context: SignupContext
+    method: "email_otp" | "claude"
+    signup_context: "new_team" | "team_invitation"
+    page?: ClaudeAuthPage
   }
   user_signed_in: {
-    method: AuthMethod
+    method: "email_otp" | "claude"
+    page?: ClaudeAuthPage
   }
   claude_account_linked: {
     link_type: "auto_verified_email" | "after_otp"
