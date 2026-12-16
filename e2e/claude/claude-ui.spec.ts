@@ -1,0 +1,313 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto"
+import { expect, test, type Locator, type Page } from "@playwright/test"
+import { Pool } from "pg"
+
+import { CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { claudeAuthErrorMessages } from "../../lib/claude-auth/messages"
+
+/**
+ * The browser half of Claude sign-in: click, fixture provider, return. The
+ * fixture answers by itself, so `answerAs` decides who the person is there by
+ * adding the login hint it reads to the authorization request.
+ */
+
+const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
+const databaseURL = process.env.DATABASE_URL
+if (!databaseURL || !["localhost", "127.0.0.1"].includes(new URL(databaseURL).hostname)) {
+  throw new Error("Claude UI tests require a disposable local PostgreSQL database")
+}
+const pool = new Pool({ connectionString: databaseURL })
+test.afterAll(() => pool.end())
+
+// `next start` rate limits by client address, and every test is another person.
+test.beforeEach(({ context }) =>
+  context.setExtraHTTPHeaders({ "x-forwarded-for": `10.${[...randomBytes(3)].join(".")}` }),
+)
+
+interface Claims {
+  sub: string
+  email: string
+  email_verified?: true
+}
+
+function identity(prefix: string): Claims {
+  const sub = `${prefix}-${randomUUID()}`
+  return { sub, email: `${sub}@skillsboard.invalid` }
+}
+
+async function answerAs(page: Page, claims: Claims, mode?: string) {
+  await page.unroute(`${fixture}/authorize?*`)
+  await page.route(`${fixture}/authorize?*`, (route) => {
+    const url = new URL(route.request().url())
+    url.searchParams.set("login_hint", JSON.stringify({ claims, mode }))
+    return route.continue({ url: url.href })
+  })
+}
+
+async function createUser(email: string) {
+  const id = randomUUID()
+  await pool.query(
+    'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
+    [id, "Claude UI fixture", email],
+  )
+  return id
+}
+
+async function claudeOwners(sub: string) {
+  const { rows } = await pool.query<{ userId: string }>(
+    'SELECT "userId" FROM "account" WHERE "providerId" = $1 AND "accountId" = $2',
+    [CLAUDE_PROVIDER_ID, sub],
+  )
+  return rows.map(({ userId }) => userId)
+}
+
+const claudeButton = (page: Page) => page.getByRole("button", { name: /^Sign (in|up) with Claude$/ })
+const errorAlert = (page: Page) => page.locator("form").getByRole("alert")
+const pathOf = (page: Page) => {
+  const { pathname, search } = new URL(page.url())
+  return pathname + search
+}
+
+async function finishWithOtp(page: Page) {
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await page.getByLabel("One-time code").fill("123456")
+  await page.getByRole("button", { name: /^Verify/ }).click()
+}
+
+/** Registers an MCP client and opens its authorization request, which lands on /sign-in. */
+async function openMcpRequest(page: Page) {
+  const redirectUri = "http://127.0.0.1:8977/callback"
+  const registration = await page.request.post("/api/auth/oauth2/register", {
+    data: {
+      client_name: "Claude UI MCP client",
+      application_type: "native",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      scope: "openid skills:read",
+    },
+  })
+  expect(registration.ok(), await registration.text()).toBe(true)
+  const { client_id: clientId } = await registration.json()
+  const query = new URLSearchParams({
+    client_id: clientId,
+    response_type: "code",
+    redirect_uri: redirectUri,
+    scope: "openid skills:read",
+    state: "mcp-state",
+    code_challenge: createHash("sha256").update("v".repeat(64)).digest("base64url"),
+    code_challenge_method: "S256",
+  })
+  await page.goto(`/api/auth/oauth2/authorize?${query}`)
+  await expect(page).toHaveURL(/\/sign-in\?.*sig=/)
+  return clientId
+}
+
+async function expectConsent(page: Page, clientId: string) {
+  await expect(page).toHaveURL(/\/consent\?/)
+  const query = new URL(page.url()).searchParams
+  expect(query.get("client_id")).toBe(clientId)
+  expect(query.get("state")).toBe("mcp-state")
+  expect(query.has("error")).toBe(false)
+  await expect(page.getByText("Claude UI MCP client")).toBeVisible()
+}
+
+async function expectButtonLook(button: Locator, colors: { background: string; text: string; border: string }) {
+  await expect(button).toHaveCSS("background-color", colors.background)
+  await expect(button).toHaveCSS("color", colors.text)
+  await expect(button).toHaveCSS("border-top-color", colors.border)
+  await expect(button).toHaveCSS("border-top-left-radius", /^8(\.0+\d)?px$/)
+  await expect(button).toHaveCSS("font-size", "14px")
+  expect((await button.boundingBox())?.height).toBeCloseTo(40, 1)
+}
+
+for (const { path, label, description } of [
+  {
+    path: "/sign-in",
+    label: "Sign in with Claude",
+    description: "Sign in with Claude or with a one-time email code to open your team’s shared skill library.",
+  },
+  {
+    path: "/sign-up",
+    label: "Sign up with Claude",
+    description:
+      "Sign up with Claude or enter your email for a one-time code, then start the free library your team can use across agent setups.",
+  },
+]) {
+  test(`${path} offers Claude above the OTP form`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.goto(path)
+    const button = page.getByRole("button", { name: label, exact: true })
+    const otp = page.getByRole("button", { name: "Continue", exact: true })
+    await expect(page.getByText(description, { exact: true })).toBeVisible()
+    await expectButtonLook(button, {
+      background: "rgb(255, 255, 255)", text: "rgb(20, 20, 19)", border: "rgb(135, 134, 127)",
+    })
+    await expect(button.locator("svg")).toHaveAttribute("aria-hidden", "true")
+    await expect(button.locator("path")).toHaveCSS("fill", "rgb(217, 119, 87)")
+
+    const [claudeBox, separatorBox, otpBox] = await Promise.all([
+      button.boundingBox(), page.getByText("or", { exact: true }).boundingBox(), otp.boundingBox(),
+    ])
+    if (!claudeBox || !separatorBox || !otpBox) throw new Error("Missing sign-in control")
+    expect(claudeBox.y).toBeLessThan(separatorBox.y)
+    expect(separatorBox.y).toBeLessThan(otpBox.y)
+    expect(claudeBox.width).toBeCloseTo(otpBox.width, 1)
+    await expect(otp).toBeInViewport({ ratio: 1 })
+
+    for (const text of [
+      "By continuing with Claude, you agree to the Terms and acknowledge the Privacy Policy.",
+      "By continuing, you agree to the Terms and acknowledge the Privacy Policy.",
+    ]) {
+      const notice = page.getByText(text, { exact: true })
+      await expect(notice.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms")
+      await expect(notice.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute("href", "/privacy")
+    }
+
+    await page.emulateMedia({ colorScheme: "dark" })
+    await page.reload()
+    await expectButtonLook(button, {
+      background: "rgb(20, 20, 19)", text: "rgb(250, 249, 245)", border: "rgb(115, 114, 108)",
+    })
+  })
+}
+
+test("a new person from /sign-up goes to onboarding", async ({ page }) => {
+  const claims = identity("ui-new")
+  await answerAs(page, claims)
+  await page.goto("/sign-up")
+  await claudeButton(page).click()
+  await expect(page).toHaveURL(/\/onboarding$/)
+  expect(await claudeOwners(claims.sub)).toHaveLength(1)
+})
+
+test("/sign-in keeps returnTo through a failure and the retry", async ({ page }) => {
+  const claims: Claims = { ...identity("ui-return"), email_verified: true }
+  const userId = await createUser(claims.email)
+  const signIn = "/sign-in?returnTo=%2Fprivacy%3Fview%3Da%252Cb"
+  await page.goto(signIn)
+
+  await answerAs(page, claims, "access_denied")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
+  expect(pathOf(page)).toBe(`${signIn}&error=access_denied`)
+
+  await answerAs(page, claims, "token_error")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.provider_error)
+  expect(pathOf(page)).toBe(`${signIn}&error=provider_error`)
+
+  await answerAs(page, claims)
+  await claudeButton(page).click()
+  await expect(page).toHaveURL(/\/privacy\?view=a%2Cb$/)
+  expect(await claudeOwners(claims.sub)).toEqual([userId])
+})
+
+test("an invitation survives a failure and the retry", async ({ page }) => {
+  const claims = identity("ui-invite")
+  const invitation = `/invite/${randomUUID()}`
+  await page.goto(invitation)
+  await expect(page).toHaveURL(/\/sign-up\?returnTo=/)
+
+  await answerAs(page, claims, "access_denied")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
+
+  await answerAs(page, claims)
+  await claudeButton(page).click()
+  await expect(page).toHaveURL(new RegExp(`${invitation}$`))
+})
+
+test("an MCP request survives a failure and reaches consent", async ({ page }) => {
+  const claims = identity("ui-mcp")
+  const clientId = await openMcpRequest(page)
+
+  await answerAs(page, claims, "access_denied")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
+
+  // Switching pages keeps the request and drops the error.
+  await page.getByRole("link", { name: "Create an account" }).click()
+  await expect(page).toHaveURL(/\/sign-up\?/)
+  expect(new URL(page.url()).searchParams.get("client_id")).toBe(clientId)
+  await expect(errorAlert(page)).toHaveCount(0)
+
+  await answerAs(page, claims)
+  await claudeButton(page).click()
+  await expectConsent(page, clientId)
+})
+
+for (const destination of ["returnTo", "invitation", "MCP"] as const) {
+  test(`the OTP fallback prefills the email, links Claude and keeps the ${destination} request`, async ({ page }) => {
+    const claims = identity("ui-fallback")
+    const userId = await createUser(claims.email)
+    const path = destination === "invitation" ? `/invite/${randomUUID()}` : "/terms"
+    let clientId = ""
+    if (destination === "MCP") clientId = await openMcpRequest(page)
+    else await page.goto(`/sign-in?returnTo=${encodeURIComponent(path)}`)
+
+    await answerAs(page, claims)
+    await claudeButton(page).click()
+    await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+    await expect(page.getByLabel("Email")).toHaveValue(claims.email)
+    expect(page.url()).not.toContain(claims.sub)
+
+    await finishWithOtp(page)
+    if (destination === "MCP") await expectConsent(page, clientId)
+    else await expect(page).toHaveURL(new RegExp(`${path}$`))
+    expect(await claudeOwners(claims.sub)).toEqual([userId])
+  })
+}
+
+test("the fallback says when someone else connected the Claude account first", async ({ page }) => {
+  const claims = identity("ui-conflict")
+  await createUser(claims.email)
+  const otherId = await createUser(identity("ui-other").email)
+  await answerAs(page, claims)
+  await page.goto("/sign-in?returnTo=%2Fterms")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+
+  const accountId = `${CLAUDE_PROVIDER_ID}:${createHash("sha256").update(claims.sub).digest("hex")}`
+  await pool.query(
+    'INSERT INTO "account" (id, "accountId", "providerId", "userId", "updatedAt") VALUES ($1, $2, $3, $4, now())',
+    [accountId, claims.sub, CLAUDE_PROVIDER_ID, otherId],
+  )
+  await finishWithOtp(page)
+  await expect(page.getByText(claudeAuthErrorMessages.already_linked_other_user)).toBeVisible()
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expect(page).toHaveURL(/\/terms$/)
+})
+
+test("an already connected Claude account is named on the page", async ({ page }) => {
+  await page.goto("/sign-in?error=already_linked_other_user")
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.already_linked_other_user)
+  await page.goto("/sign-in?error=%3Cb%3Eunknown")
+  await expect(claudeButton(page)).toBeVisible()
+  await expect(errorAlert(page)).toHaveCount(0)
+})
+
+test("the button waits once, then leaves OTP usable when the request fails", async ({ page }) => {
+  let requests = 0
+  let release = () => {}
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route("**/api/auth/sign-in/social", async (route) => {
+    requests += 1
+    await held
+    await route.abort()
+  })
+  await page.goto("/sign-in")
+  const button = claudeButton(page)
+  await button.dblclick()
+  await expect(button).toBeDisabled()
+  await expect(button).toHaveAttribute("aria-busy", "true")
+  release()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.provider_error)
+  expect(requests).toBe(1)
+  await expect(button).toBeEnabled()
+  await page.getByLabel("Email").fill(identity("ui-otp").email)
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expect(page.getByLabel("One-time code")).toBeVisible()
+})

@@ -1,17 +1,28 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
+import { connection } from "next/server"
+import { Suspense } from "react"
 
-import { AuthForm } from "@/components/auth-form"
+import { AuthForm, type ClaudeEntry } from "@/components/auth-form"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getDeploymentEnvironment } from "@/lib/auth-environment"
+import { CLAUDE_ERROR_PARAM, isClaudeAuthError, type ClaudeAuthPage } from "@/lib/claude-auth/contract"
+import { isClaudeSignInEnabled, readClaudeOtpPrefill } from "@/lib/claude-auth/server"
 import { getOAuthAuthorizeContinuePath, getOAuthQueryString } from "@/lib/oauth-continue"
 import { isInvitationPath, safeReturnTo } from "@/lib/safe-return-to"
 import { getSession } from "@/lib/session"
 
 interface AuthEntryProps {
-  mode: "sign-in" | "sign-up"
+  mode: ClaudeAuthPage
   searchParams: Promise<Record<string, string | string[] | undefined>>
+}
+
+async function readClaudeEntry(error: unknown): Promise<ClaudeEntry | null> {
+  if (!isClaudeSignInEnabled()) return null
+  const claudeError = isClaudeAuthError(error) ? error : null
+  const prefill = claudeError === "account_not_linked" ? await readClaudeOtpPrefill() : null
+  return { error: claudeError, prefillEmail: prefill?.email ?? null }
 }
 
 export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
@@ -43,16 +54,48 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
       continueHref={oauthContinue}
       preserveQuery={oauthQuery}
       acceptAnyOtp={getDeploymentEnvironment() === "development"}
+      claude={await readClaudeEntry(params[CLAUDE_ERROR_PARAM])}
     />
   )
 }
 
 export function AuthEntryFallback({ mode }: Pick<AuthEntryProps, "mode">) {
   return (
-    <div className="grid gap-4" aria-label={mode === "sign-up" ? "Loading account creation form" : "Loading sign in form"}>
+    <div role="status" className="grid gap-4" aria-label={mode === "sign-up" ? "Loading account creation form" : "Loading sign in form"}>
+      {isClaudeSignInEnabled() ? <Skeleton className="h-28 rounded-[16px]" /> : null}
       {mode === "sign-up" ? <Skeleton className="h-20 rounded-[16px]" /> : null}
       <Skeleton className="h-20 rounded-[16px]" />
       <Skeleton className="h-12 rounded-[16px]" />
     </div>
+  )
+}
+
+const descriptions: Record<ClaudeAuthPage, { otp: string; claude: string }> = {
+  "sign-in": {
+    otp: "We’ll email you a one-time code to open your team’s shared skill library.",
+    claude: "Sign in with Claude or with a one-time email code to open your team’s shared skill library.",
+  },
+  "sign-up": {
+    otp: "Enter your email for a one-time code, then start the free library your team can use across agent setups.",
+    claude:
+      "Sign up with Claude or enter your email for a one-time code, then start the free library your team can use across agent setups.",
+  },
+}
+
+function currentDescription(mode: ClaudeAuthPage) {
+  return descriptions[mode][isClaudeSignInEnabled() ? "claude" : "otp"]
+}
+
+async function RequestDescription({ mode }: Pick<AuthEntryProps, "mode">) {
+  await connection()
+  return currentDescription(mode)
+}
+
+/** The flag is a runtime variable, so the prerendered text is only the fallback. */
+export function AuthDescription({ mode }: Pick<AuthEntryProps, "mode">) {
+  return (
+    <Suspense fallback={currentDescription(mode)}>
+      <RequestDescription mode={mode} />
+    </Suspense>
   )
 }

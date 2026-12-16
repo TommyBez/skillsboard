@@ -6,10 +6,20 @@ import { REGEXP_ONLY_DIGITS } from "input-otp"
 import { ArrowRightIcon, Loader2Icon } from "lucide-react"
 import { authClient } from "@/lib/auth-client"
 import { captureAnalyticsEvent } from "@/lib/analytics-client"
-import { syncPostHogIdentity } from "@/lib/posthog-client"
+import { captureAuthOutcome } from "@/lib/auth-outcome"
+import { rememberClaudeAttempt, takeClaudeAttempt } from "@/lib/claude-auth/attempt"
+import {
+  CLAUDE_ERROR_PARAM,
+  CLAUDE_OTP_LINK_ERROR_HEADER,
+  CLAUDE_PROVIDER_ID,
+  type ClaudeAuthError,
+} from "@/lib/claude-auth/contract"
+import { claudeAuthErrorMessages } from "@/lib/claude-auth/messages"
+import { ClaudeSignInButton } from "@/components/claude-sign-in-button"
+import { TermsNotice } from "@/components/terms-notice"
 import { ButtonPendingContent } from "@/components/button-pending-content"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp"
 import { destinationAfterOtp } from "@/lib/destination-after-otp"
@@ -23,27 +33,25 @@ interface AuthFormProps {
   preserveQuery?: string | null
   /** Development-only: any 6-digit code is accepted and no email is sent. */
   acceptAnyOtp?: boolean
+  /** Present only when the server has Claude sign-in enabled. */
+  claude?: ClaudeEntry | null
+}
+
+export interface ClaudeEntry {
+  error: ClaudeAuthError | null
+  prefillEmail: string | null
 }
 
 const RESEND_COOLDOWN_SECONDS = 60
 const OTP_LENGTH = 6
+const OTP_SLOTS = Array.from({ length: OTP_LENGTH }, (_, slot) => slot)
 
 const otpSlotClassName =
   "size-11 rounded-[14px] border border-border bg-background text-base first:rounded-[14px] first:border-l last:rounded-[14px] data-[active=true]:border-primary data-[active=true]:ring-primary/30 sm:size-12"
 
-const NEW_USER_WINDOW_MS = 2 * 60 * 1000
-
 function emailLocalPart(value: string): string {
   const local = value.split("@")[0]?.trim()
   return local || value
-}
-
-/** Sign-in and sign-up share `signIn.emailOtp`; this is only for which event to emit. */
-function isNewlyCreatedUser(user: { createdAt?: unknown } | null | undefined): boolean {
-  if (!user?.createdAt) return false
-  const createdAtMs = new Date(user.createdAt as string | Date).getTime()
-  if (Number.isNaN(createdAtMs)) return false
-  return Date.now() - createdAtMs < NEW_USER_WINDOW_MS
 }
 
 export function AuthForm({
@@ -52,16 +60,19 @@ export function AuthForm({
   continueHref = null,
   preserveQuery = null,
   acceptAnyOtp = false,
+  claude = null,
 }: AuthFormProps) {
-  const [step, setStep] = useState<"email" | "otp">("email")
-  const [email, setEmail] = useState("")
+  const [step, setStep] = useState<"email" | "otp" | "signed-in">("email")
+  const [email, setEmail] = useState(claude?.prefillEmail ?? "")
   const [name, setName] = useState("")
   const [otp, setOtp] = useState("")
-  const [error, setError] = useState("")
-  const [pendingAction, setPendingAction] = useState<"email" | "verify" | "resend" | null>(null)
+  const [error, setError] = useState(claude?.error ? claudeAuthErrorMessages[claude.error] : "")
+  const [pendingAction, setPendingAction] = useState<"claude" | "email" | "verify" | "resend" | null>(null)
   const [resendIn, setResendIn] = useState(0)
   const isPending = pendingAction !== null
   const isSignUp = mode === "sign-up"
+  const signupContext = returnTo.startsWith("/invite/") ? "team_invitation" : "new_team"
+  const destination = continueHref ?? destinationAfterOtp(returnTo, mode)
   const alternateHref = (() => {
     const path = isSignUp ? "/sign-in" : "/sign-up"
     if (preserveQuery) return `${path}?${preserveQuery}`
@@ -74,6 +85,52 @@ export function AuthForm({
     const timer = window.setTimeout(() => setResendIn((seconds) => seconds - 1), 1000)
     return () => window.clearTimeout(timer)
   }, [resendIn])
+
+  useEffect(() => {
+    // Back from Claude can restore this page as it was left: waiting, with an attempt open.
+    function handlePageShow(event: PageTransitionEvent) {
+      if (!event.persisted) return
+      takeClaudeAttempt()
+      setPendingAction(null)
+    }
+    window.addEventListener("pageshow", handlePageShow)
+    return () => window.removeEventListener("pageshow", handlePageShow)
+  }, [])
+
+  async function handleClaudeSignIn() {
+    if (isPending) return
+    setPendingAction("claude")
+    setError("")
+    if (isSignUp) {
+      captureAnalyticsEvent(
+        "signup_form_submitted",
+        { method: "claude", signup_context: signupContext },
+        { send_instantly: true },
+      )
+    }
+
+    // A failure returns here, so the page's own query has to survive the trip.
+    const errorUrl = new URL(window.location.href)
+    errorUrl.searchParams.delete(CLAUDE_ERROR_PARAM)
+    rememberClaudeAttempt(signupContext)
+    const result = await authClient.signIn
+      .social({
+        provider: CLAUDE_PROVIDER_ID,
+        callbackURL: destination,
+        errorCallbackURL: `${errorUrl.pathname}${errorUrl.search}`,
+      })
+      .catch(() => null)
+    // The auth client is already navigating to Claude.
+    if (result?.data?.url) return
+
+    takeClaudeAttempt()
+    // Without an error the server redirected to errorCallbackURL, and reported why.
+    if (!result || result.error) {
+      captureAnalyticsEvent("claude_sign_in_failed", { page: mode, reason: "provider_error" })
+    }
+    setError(claudeAuthErrorMessages.provider_error)
+    setPendingAction(null)
+  }
 
   async function sendOtp(nextEmail: string) {
     const result = await authClient.emailOtp.sendVerificationOtp({
@@ -100,7 +157,7 @@ export function AuthForm({
     if (isSignUp) {
       captureAnalyticsEvent("signup_form_submitted", {
         method: "email_otp",
-        signup_context: returnTo.startsWith("/invite/") ? "team_invitation" : "new_team",
+        signup_context: signupContext,
       })
     }
 
@@ -135,11 +192,15 @@ export function AuthForm({
 
     try {
       const displayName = name.trim() || emailLocalPart(email)
-      const result = await authClient.signIn.emailOtp({
-        email,
-        otp: nextOtp,
-        name: displayName,
-      })
+      let claudeLinkError: string | null = null
+      const result = await authClient.signIn.emailOtp(
+        { email, otp: nextOtp, name: displayName },
+        {
+          onResponse({ response }) {
+            claudeLinkError = response.headers.get(CLAUDE_OTP_LINK_ERROR_HEADER)
+          },
+        },
+      )
       if (result.error) {
         setError(result.error.message ?? "That code didn’t work. Request a new one and try again.")
         return
@@ -148,33 +209,14 @@ export function AuthForm({
         result.data && "user" in result.data && result.data.user && typeof result.data.user === "object"
           ? result.data.user
           : null
-      const userId = user && "id" in user ? String(user.id) : null
-      if (userId) {
-        await syncPostHogIdentity({ userId })
-      }
-      // Both pages share signIn.emailOtp; emit based on whether the account was just created.
-      if (isNewlyCreatedUser(user)) {
-        captureAnalyticsEvent(
-          "user_signed_up",
-          {
-            method: "email_otp",
-            signup_context: returnTo.startsWith("/invite/") ? "team_invitation" : "new_team",
-          },
-          { send_instantly: true },
-        )
-      } else {
-        captureAnalyticsEvent(
-          "user_signed_in",
-          { method: "email_otp" },
-          { send_instantly: true },
-        )
-      }
+      await captureAuthOutcome(user, "email_otp", signupContext)
 
-      if (continueHref) {
-        window.location.assign(continueHref)
+      if (claudeLinkError === "already_linked_other_user") {
+        setError(claudeAuthErrorMessages.already_linked_other_user)
+        setStep("signed-in")
         return
       }
-      window.location.assign(destinationAfterOtp(returnTo, mode))
+      window.location.assign(destination)
     } catch {
       setError("That code didn’t work. Request a new one and try again.")
     } finally {
@@ -208,6 +250,31 @@ export function AuthForm({
     }
   }
 
+  const errorAlert = error ? (
+    <p className="rounded-[16px] border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive" role="alert">
+      {error}
+    </p>
+  ) : null
+
+  if (step === "signed-in") {
+    return (
+      <div className="flex flex-col gap-5">
+        {errorAlert}
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          You’re signed in as <span className="font-medium text-foreground">{email}</span>.
+        </p>
+        <Button
+          size="lg"
+          className="h-12 w-full rounded-[16px] px-6"
+          onClick={() => window.location.assign(destination)}
+        >
+          Continue
+          <ArrowRightIcon data-icon="inline-end" />
+        </Button>
+      </div>
+    )
+  }
+
   if (step === "otp") {
     return (
       <form onSubmit={handleOtpSubmit} className="flex flex-col gap-5">
@@ -232,8 +299,8 @@ export function AuthForm({
               containerClassName="w-full justify-between gap-1.5 sm:gap-2"
             >
               <InputOTPGroup className="w-full justify-between gap-1.5 sm:gap-2">
-                {Array.from({ length: OTP_LENGTH }, (_, index) => (
-                  <InputOTPSlot key={index} index={index} className={otpSlotClassName} />
+                {OTP_SLOTS.map((slot) => (
+                  <InputOTPSlot key={slot} index={slot} className={otpSlotClassName} />
                 ))}
               </InputOTPGroup>
             </InputOTP>
@@ -252,24 +319,8 @@ export function AuthForm({
             </FieldDescription>
           </Field>
         </FieldGroup>
-        {error ? (
-          <p className="rounded-[16px] border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {isSignUp ? (
-          <p className="text-center text-xs leading-relaxed text-muted-foreground">
-            By creating your account, you agree to the{" "}
-            <Link className="font-medium text-foreground underline underline-offset-4 hover:text-primary" href="/terms">
-              Terms
-            </Link>{" "}
-            and acknowledge the{" "}
-            <Link className="font-medium text-foreground underline underline-offset-4 hover:text-primary" href="/privacy">
-              Privacy Policy
-            </Link>
-            .
-          </p>
-        ) : null}
+        {errorAlert}
+        {isSignUp ? <TermsNotice action="creating your account" /> : null}
         <Button
           type="submit"
           size="lg"
@@ -321,6 +372,20 @@ export function AuthForm({
 
   return (
     <form data-testid={`${mode}-content`} onSubmit={handleEmailFormSubmit} className="flex flex-col gap-5">
+      {claude ? (
+        <>
+          <div className="flex flex-col gap-3">
+            <ClaudeSignInButton
+              mode={mode}
+              pending={pendingAction === "claude"}
+              disabled={isPending}
+              onClick={handleClaudeSignIn}
+            />
+            <TermsNotice action="continuing with Claude" />
+          </div>
+          <FieldSeparator className="*:data-[slot=field-separator-content]:bg-card">or</FieldSeparator>
+        </>
+      ) : null}
       <FieldGroup className="gap-4">
         {isSignUp ? (
           <Field>
@@ -365,24 +430,8 @@ export function AuthForm({
           </FieldDescription>
         </Field>
       </FieldGroup>
-      {error ? (
-        <p className="rounded-[16px] border border-destructive/25 bg-destructive/5 px-4 py-3 text-sm text-destructive" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {isSignUp ? (
-        <p className="text-center text-xs leading-relaxed text-muted-foreground">
-          By continuing, you agree to the{" "}
-          <Link className="font-medium text-foreground underline underline-offset-4 hover:text-primary" href="/terms">
-            Terms
-          </Link>{" "}
-          and acknowledge the{" "}
-          <Link className="font-medium text-foreground underline underline-offset-4 hover:text-primary" href="/privacy">
-            Privacy Policy
-          </Link>
-          .
-        </p>
-      ) : null}
+      {errorAlert}
+      <TermsNotice action="continuing" />
       <Button
         type="submit"
         size="lg"

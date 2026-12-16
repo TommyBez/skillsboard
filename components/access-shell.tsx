@@ -8,7 +8,7 @@ import { ThemeToggle } from "@/components/theme-toggle"
 interface AccessShellProps {
   marker: string
   title: string
-  description: string
+  description: ReactNode
   editorialTitle: string
   editorialBody: string
   children: ReactNode

@@ -38,6 +38,12 @@ const checks = [
       ? response.headers.get("location") === `${origin}${claudeErrorPage}&error=provider_error`
       : body?.code === "PROVIDER_NOT_FOUND",
   },
+  // The button follows the flag.
+  ...["/sign-in", "/sign-up"].map((path) => ({
+    path,
+    validate: (_body, _response, html) =>
+      html.includes('type="email"') && /Sign (in|up) with Claude/.test(html) === claudeDiscoveryUnavailable,
+  })),
   {
     path: "/.well-known/oauth-authorization-server",
     validate: (body) => body?.issuer === `${origin}/api/auth` && typeof body?.token_endpoint === "string",
@@ -105,7 +111,7 @@ try {
     } catch {
       body = undefined
     }
-    const passed = response.status === status && validate(body, response)
+    const passed = response.status === status && validate(body, response, text)
     failed ||= !passed
     console.log(`${passed ? "PASS" : "FAIL"} ${response.status} ${method} ${path}`)
     if (!passed) console.log(`  body: ${text.slice(0, 500)}`)

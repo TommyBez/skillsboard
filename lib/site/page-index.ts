@@ -291,7 +291,7 @@ export const pageIndex: readonly PageIndexEntry[] = [
       description:
         "How Skills Board collects, uses, shares, and protects personal data.",
       publishedAt: "2026-07-29",
-      modifiedAt: "2026-07-29",
+      modifiedAt: "2026-12-16",
     },
   },
   {

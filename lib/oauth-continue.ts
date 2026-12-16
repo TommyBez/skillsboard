@@ -1,11 +1,14 @@
+import { CLAUDE_ERROR_PARAM } from "@/lib/claude-auth/contract"
+
 function buildOAuthQuery(
   params: Record<string, string | string[] | undefined>,
 ): URLSearchParams | null {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (key === "returnTo") continue
-    if (Array.isArray(value)) value.forEach((item) => query.append(key, item))
-    else if (value !== undefined) query.append(key, value)
+    // Ours, not the MCP client's.
+    if (key === "returnTo" || key === CLAUDE_ERROR_PARAM) continue
+    if (value === undefined) continue
+    for (const item of [value].flat()) query.append(key, item)
   }
 
   if (!query.get("client_id") || !query.get("response_type")) return null
