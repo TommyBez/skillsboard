@@ -1,4 +1,3 @@
-import { takeClaudeAttempt } from "@/lib/claude-auth/attempt"
 import { posthogReady } from "@/lib/posthog-client"
 
 // Kick off the lazy load once the browser is idle; see lib/posthog-client.ts
@@ -11,9 +10,4 @@ if (typeof window.requestIdleCallback === "function") {
   window.requestIdleCallback(() => void posthogReady(), { timeout: 2000 })
 } else {
   window.setTimeout(() => void posthogReady(), 800)
-}
-
-const claudeAttempt = takeClaudeAttempt()
-if (claudeAttempt) {
-  void import("@/lib/auth-outcome").then(({ captureClaudeOutcome }) => captureClaudeOutcome(claudeAttempt))
 }

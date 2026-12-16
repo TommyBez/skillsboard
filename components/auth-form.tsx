@@ -1,13 +1,12 @@
 "use client"
 
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react"
 import Link from "next/link"
 import { REGEXP_ONLY_DIGITS } from "input-otp"
 import { ArrowRightIcon, Loader2Icon } from "lucide-react"
 import { authClient } from "@/lib/auth-client"
 import { captureAnalyticsEvent } from "@/lib/analytics-client"
-import { captureAuthOutcome } from "@/lib/auth-outcome"
-import { rememberClaudeAttempt, takeClaudeAttempt } from "@/lib/claude-auth/attempt"
+import { syncPostHogIdentity } from "@/lib/posthog-client"
 import {
   CLAUDE_ERROR_PARAM,
   CLAUDE_OTP_LINK_ERROR_HEADER,
@@ -22,6 +21,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp"
+import { cn } from "@/lib/utils"
 import { destinationAfterOtp } from "@/lib/destination-after-otp"
 
 interface AuthFormProps {
@@ -49,9 +49,26 @@ const OTP_SLOTS = Array.from({ length: OTP_LENGTH }, (_, slot) => slot)
 const otpSlotClassName =
   "size-11 rounded-[14px] border border-border bg-background text-base first:rounded-[14px] first:border-l last:rounded-[14px] data-[active=true]:border-primary data-[active=true]:ring-primary/30 sm:size-12"
 
+const NEW_USER_WINDOW_MS = 2 * 60 * 1000
+
 function emailLocalPart(value: string): string {
   const local = value.split("@")[0]?.trim()
   return local || value
+}
+
+/** Sign-in and sign-up share `signIn.emailOtp`; this is only for which event to emit. */
+function isNewlyCreatedUser(user: { createdAt?: unknown } | null | undefined): boolean {
+  if (!user?.createdAt) return false
+  const createdAtMs = new Date(user.createdAt as string | Date).getTime()
+  if (Number.isNaN(createdAtMs)) return false
+  return Date.now() - createdAtMs < NEW_USER_WINDOW_MS
+}
+
+const subscribeToNothing = () => () => {}
+
+/** False in the server's HTML, where a submit would be the browser's own. */
+function useInteractive() {
+  return useSyncExternalStore(subscribeToNothing, () => true, () => false)
 }
 
 export function AuthForm({
@@ -69,6 +86,8 @@ export function AuthForm({
   const [error, setError] = useState(claude?.error ? claudeAuthErrorMessages[claude.error] : "")
   const [pendingAction, setPendingAction] = useState<"claude" | "email" | "verify" | "resend" | null>(null)
   const [resendIn, setResendIn] = useState(0)
+  const [signedInDestination, setSignedInDestination] = useState("")
+  const isInteractive = useInteractive()
   const isPending = pendingAction !== null
   const isSignUp = mode === "sign-up"
   const signupContext = returnTo.startsWith("/invite/") ? "team_invitation" : "new_team"
@@ -87,11 +106,9 @@ export function AuthForm({
   }, [resendIn])
 
   useEffect(() => {
-    // Back from Claude can restore this page as it was left: waiting, with an attempt open.
+    // Back from Claude can restore this page as it was left: waiting.
     function handlePageShow(event: PageTransitionEvent) {
-      if (!event.persisted) return
-      takeClaudeAttempt()
-      setPendingAction(null)
+      if (event.persisted) setPendingAction(null)
     }
     window.addEventListener("pageshow", handlePageShow)
     return () => window.removeEventListener("pageshow", handlePageShow)
@@ -101,18 +118,16 @@ export function AuthForm({
     if (isPending) return
     setPendingAction("claude")
     setError("")
-    if (isSignUp) {
-      captureAnalyticsEvent(
-        "signup_form_submitted",
-        { method: "claude", signup_context: signupContext },
-        { send_instantly: true },
-      )
-    }
+    // On both pages: Claude creates the account whichever one the person started from.
+    captureAnalyticsEvent(
+      "signup_form_submitted",
+      { method: "claude", signup_context: signupContext },
+      { send_instantly: true },
+    )
 
     // A failure returns here, so the page's own query has to survive the trip.
     const errorUrl = new URL(window.location.href)
     errorUrl.searchParams.delete(CLAUDE_ERROR_PARAM)
-    rememberClaudeAttempt(signupContext)
     const result = await authClient.signIn
       .social({
         provider: CLAUDE_PROVIDER_ID,
@@ -120,10 +135,11 @@ export function AuthForm({
         errorCallbackURL: `${errorUrl.pathname}${errorUrl.search}`,
       })
       .catch(() => null)
-    // The auth client is already navigating to Claude.
-    if (result?.data?.url) return
+    if (result?.data?.url) {
+      window.location.assign(result.data.url)
+      return
+    }
 
-    takeClaudeAttempt()
     // Without an error the server redirected to errorCallbackURL, and reported why.
     if (!result || result.error) {
       captureAnalyticsEvent("claude_sign_in_failed", {
@@ -213,15 +229,36 @@ export function AuthForm({
         result.data && "user" in result.data && result.data.user && typeof result.data.user === "object"
           ? result.data.user
           : null
-      await captureAuthOutcome(user, "email_otp", signupContext)
+      const userId = user && "id" in user ? String(user.id) : null
+      if (userId) {
+        await syncPostHogIdentity({ userId })
+      }
+      // Both pages share signIn.emailOtp; emit based on whether the account was just created.
+      if (isNewlyCreatedUser(user)) {
+        captureAnalyticsEvent(
+          "user_signed_up",
+          { method: "email_otp", signup_context: signupContext },
+          { send_instantly: true },
+        )
+      } else {
+        captureAnalyticsEvent(
+          "user_signed_in",
+          { method: "email_otp" },
+          { send_instantly: true },
+        )
+      }
 
+      // For an MCP request the server has already resumed it and answers with the next page.
+      const nextUrl =
+        result.data && "url" in result.data && typeof result.data.url === "string" ? result.data.url : destination
       const linkErrorMessage = claudeOtpLinkErrorMessage(claudeLinkError)
       if (linkErrorMessage) {
         setError(linkErrorMessage)
+        setSignedInDestination(nextUrl)
         setStep("signed-in")
         return
       }
-      window.location.assign(destination)
+      window.location.assign(nextUrl)
     } catch {
       setError("That code didn’t work. Request a new one and try again.")
     } finally {
@@ -271,7 +308,8 @@ export function AuthForm({
         <Button
           size="lg"
           className="h-12 w-full rounded-[16px] px-6"
-          onClick={() => window.location.assign(destination)}
+          autoFocus
+          onClick={() => window.location.assign(signedInDestination)}
         >
           Continue
           <ArrowRightIcon data-icon="inline-end" />
@@ -375,15 +413,27 @@ export function AuthForm({
     )
   }
 
+  // With Claude above it, the email path still has to fit a short laptop screen.
+  const inputClassName = cn(
+    "h-12 rounded-[16px] border-border bg-background px-4 text-base shadow-none focus-visible:border-primary",
+    claude && "short:h-10",
+  )
+
   return (
-    <form data-testid={`${mode}-content`} onSubmit={handleEmailFormSubmit} className="flex flex-col gap-5">
+    // `post` keeps the email out of the URL if the browser ever submits this itself.
+    <form
+      method="post"
+      data-testid={`${mode}-content`}
+      onSubmit={handleEmailFormSubmit}
+      className={cn("flex flex-col gap-5", claude && "short:gap-3")}
+    >
       {claude ? (
         <>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3 short:gap-2">
             <ClaudeSignInButton
               mode={mode}
               pending={pendingAction === "claude"}
-              disabled={isPending}
+              disabled={!isInteractive || isPending}
               onClick={handleClaudeSignIn}
             />
             <TermsNotice action="continuing with Claude" />
@@ -391,7 +441,7 @@ export function AuthForm({
           <FieldSeparator className="*:data-[slot=field-separator-content]:bg-card">or</FieldSeparator>
         </>
       ) : null}
-      <FieldGroup className="gap-4">
+      <FieldGroup className={cn("gap-4", claude && "short:gap-3")}>
         {isSignUp ? (
           <Field>
             <FieldLabel
@@ -406,7 +456,7 @@ export function AuthForm({
               autoComplete="name"
               value={name}
               onChange={(event) => setName(event.target.value)}
-              className="h-12 rounded-[16px] border-border bg-background px-4 text-base shadow-none focus-visible:border-primary"
+              className={inputClassName}
               required
             />
           </Field>
@@ -425,7 +475,7 @@ export function AuthForm({
             autoComplete="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            className="h-12 rounded-[16px] border-border bg-background px-4 text-base shadow-none focus-visible:border-primary"
+            className={inputClassName}
             required
           />
           <FieldDescription className="text-xs">
@@ -441,7 +491,7 @@ export function AuthForm({
         type="submit"
         size="lg"
         className="h-12 w-full rounded-[16px] px-6"
-        disabled={isPending}
+        disabled={!isInteractive || isPending}
         aria-busy={pendingAction === "email" || undefined}
       >
         <ButtonPendingContent pending={pendingAction === "email"} pendingLabel="Starting…">

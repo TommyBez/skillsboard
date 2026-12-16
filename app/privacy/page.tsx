@@ -93,8 +93,9 @@ export default function PrivacyPage() {
       <section>
         <h2>Sign in with Claude</h2>
         <p>
-          We use Sign-In Data only to create your Skills Board account or connect Claude to the one you already have, to
-          sign you in, and to maintain your account. Signing in this way does not give us your Claude password, your
+          We use Sign-In Data to create your Skills Board account or connect Claude to the one you already have, to sign
+          you in, and to maintain your account. Your name and email become part of your Skills Board account: teammates
+          can see them, and they appear in invitations you send. Signing in this way does not give us your Claude password, your
           conversations, or any other data from your Claude account. You can always sign in with a one-time email code
           instead.
         </p>

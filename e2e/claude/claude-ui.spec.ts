@@ -79,6 +79,25 @@ async function finishWithOtp(page: Page) {
   await page.getByRole("button", { name: /^Verify/ }).click()
 }
 
+/** Leaves the pending Claude connection unreadable, as a failing database would. */
+async function breakPendingLink(sub: string) {
+  const { rowCount } = await pool.query(
+    "UPDATE \"verification\" SET value = '{}' WHERE id LIKE 'claude-otp:%' AND value::jsonb->>'sub' = $1",
+    [sub],
+  )
+  expect(rowCount).toBe(1)
+}
+
+/** Gives the Claude account to another person while the code is on its way. */
+async function connectToSomeoneElse(sub: string) {
+  const otherId = await createUser(identity("ui-other").email)
+  const accountId = `${CLAUDE_PROVIDER_ID}:${createHash("sha256").update(sub).digest("hex")}`
+  await pool.query(
+    'INSERT INTO "account" (id, "accountId", "providerId", "userId", "updatedAt") VALUES ($1, $2, $3, $4, now())',
+    [accountId, sub, CLAUDE_PROVIDER_ID, otherId],
+  )
+}
+
 /** Registers an MCP client and opens its authorization request, which lands on /sign-in. */
 async function openMcpRequest(page: Page) {
   const redirectUri = "http://127.0.0.1:8977/callback"
@@ -141,7 +160,7 @@ for (const { path, label, description } of [
   },
 ]) {
   test(`${path} offers Claude above the OTP form`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.setViewportSize({ width: 1280, height: 720 })
     await page.emulateMedia({ colorScheme: "light" })
     await page.goto(path)
     const button = page.getByRole("button", { name: label, exact: true })
@@ -150,6 +169,7 @@ for (const { path, label, description } of [
     await expectButtonLook(button, {
       background: "rgb(255, 255, 255)", text: "rgb(20, 20, 19)", border: "rgb(135, 134, 127)",
     })
+    await expect(button.locator("svg")).toHaveCount(1)
     await expect(button.locator("svg")).toHaveAttribute("aria-hidden", "true")
     await expect(button.locator("path")).toHaveCSS("fill", "rgb(217, 119, 87)")
 
@@ -295,45 +315,112 @@ for (const destination of ["onboarding", "invitation", "MCP"] as const) {
   })
 }
 
-test("the fallback says when someone else connected the Claude account first", async ({ page }) => {
-  const claims = identity("ui-conflict")
+for (const { outcome, interfere, message } of [
+  {
+    outcome: "someone else connected the Claude account first",
+    interfere: connectToSomeoneElse,
+    message: claudeAuthErrorMessages.already_linked_other_user,
+  },
+  {
+    outcome: "the code worked but Claude could not be connected",
+    interfere: breakPendingLink,
+    message: claudeOtpLinkErrorMessage("provider_error") ?? "",
+  },
+]) {
+  for (const destination of ["returnTo", "MCP"] as const) {
+    test(`the fallback says when ${outcome}, then resumes the ${destination} request`, async ({ page }) => {
+      const claims = identity("ui-link-failure")
+      await createUser(claims.email)
+      await answerAs(page, claims)
+      let clientId = ""
+      if (destination === "MCP") clientId = await openMcpRequest(page)
+      else await page.goto("/sign-in?returnTo=%2Fterms")
+      await claudeButton(page).click()
+      await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+
+      await interfere(claims.sub)
+      await finishWithOtp(page)
+      await expect(page.getByText(message)).toBeVisible()
+      await expect(page.getByText(claims.email)).toBeVisible()
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeFocused()
+      expect(new URL(page.url()).pathname).toBe("/sign-in")
+
+      await page.keyboard.press("Enter")
+      if (destination === "MCP") await expectConsent(page, clientId)
+      else await expect(page).toHaveURL(/\/terms$/)
+    })
+  }
+}
+
+test("the email form survives a failed prefill read", async ({ page }) => {
+  const claims = identity("ui-prefill")
   await createUser(claims.email)
-  const otherId = await createUser(identity("ui-other").email)
   await answerAs(page, claims)
   await page.goto("/sign-in?returnTo=%2Fterms")
   await claudeButton(page).click()
-  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+  await expect(page.getByLabel("Email")).toHaveValue(claims.email)
 
-  const accountId = `${CLAUDE_PROVIDER_ID}:${createHash("sha256").update(claims.sub).digest("hex")}`
-  await pool.query(
-    'INSERT INTO "account" (id, "accountId", "providerId", "userId", "updatedAt") VALUES ($1, $2, $3, $4, now())',
-    [accountId, claims.sub, CLAUDE_PROVIDER_ID, otherId],
-  )
-  await finishWithOtp(page)
-  await expect(page.getByText(claudeAuthErrorMessages.already_linked_other_user)).toBeVisible()
+  await breakPendingLink(claims.sub)
+  await page.reload()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+  await expect(page.getByLabel("Email")).toHaveValue("")
+  await page.getByLabel("Email").fill(claims.email)
   await page.getByRole("button", { name: "Continue", exact: true }).click()
-  await expect(page).toHaveURL(/\/terms$/)
+  await expect(page.getByLabel("One-time code")).toBeVisible()
 })
 
-test("the fallback says when the code worked but Claude could not be connected", async ({ page }) => {
-  const claims = identity("ui-link-failure")
+test("the browser's own submit never puts the email in the URL", async ({ page }) => {
+  const claims = identity("ui-native")
+  await createUser(claims.email)
   await answerAs(page, claims)
-  await page.goto("/sign-in?returnTo=%2Fterms")
+  await page.goto("/sign-in")
   await claudeButton(page).click()
-  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+  await expect(page.getByLabel("Email")).toHaveValue(claims.email)
 
-  const broken = await pool.query(
-    "UPDATE \"verification\" SET value = '{}' WHERE id LIKE 'claude-otp:%' AND value::jsonb->>'sub' = $1",
-    [claims.sub],
-  )
-  expect(broken.rowCount).toBe(1)
-  await finishWithOtp(page)
-  await expect(page.getByText(claudeOtpLinkErrorMessage("provider_error") ?? "")).toBeVisible()
-  await expect(page.getByText(claims.email)).toBeVisible()
-  expect(await claudeOwners(claims.sub)).toEqual([])
-  await page.getByRole("button", { name: "Continue", exact: true }).click()
-  await expect(page).toHaveURL(/\/terms$/)
+  // The same page with its scripts still on the way.
+  await page.route("**/_next/static/**/*.js*", (route) => route.abort())
+  await page.reload()
+  const email = page.getByLabel("Email")
+  await expect(email).toHaveValue(claims.email)
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled()
+  await expect(claudeButton(page)).toBeDisabled()
+
+  const navigations: string[] = []
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) navigations.push(`${request.method()} ${request.url()}`)
+  })
+  await email.press("Enter")
+
+  // `submit()` ignores the disabled button, so it shows where a native submit would go.
+  const address = page.url()
+  await Promise.all([
+    page.waitForEvent("load"),
+    email.evaluate((input: HTMLInputElement) => input.form?.submit()),
+  ])
+  expect(navigations).toEqual([`POST ${address}`])
+  expect(page.url()).toBe(address)
 })
+
+for (const method of ["Claude", "OTP"] as const) {
+  test(`${method} sign-in works when the browser refuses to store anything`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException("Full", "QuotaExceededError")
+      }
+    })
+    const claims = verifiedIdentity("ui-storage")
+    await createUser(claims.email)
+    await answerAs(page, claims)
+    await page.goto("/sign-in?returnTo=%2Fterms")
+    if (method === "Claude") {
+      await claudeButton(page).click()
+    } else {
+      await page.getByLabel("Email").fill(claims.email)
+      await finishWithOtp(page)
+    }
+    await expect(page).toHaveURL(/\/terms$/)
+  })
+}
 
 test("an already connected Claude account is named on the page", async ({ page }) => {
   await page.goto("/sign-in?error=already_linked_other_user")
@@ -357,6 +444,7 @@ test("the button waits once, then leaves OTP usable when the request fails", asy
   await button.dblclick()
   await expect(button).toBeDisabled()
   await expect(button).toHaveAttribute("aria-busy", "true")
+  await expect(button.locator("svg")).toHaveCount(1)
   release()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.provider_error)
   expect(requests).toBe(1)

@@ -55,6 +55,15 @@ test("rejects dot segments that collapse into a protocol-relative path", () => {
   assert.equal(safeReturnTo("/library/%2e%2e//evil.com?x=1"), "/library")
 })
 
+// Better Auth refuses these as a callback URL, so accepting them here would let
+// the email code work where Claude fails.
+test("rejects encoded separators in the path, not in the query", () => {
+  for (const path of ["/library%2Fskill", "/library%2fskill", "/library%5Cskill", "/%5cevil.com"]) {
+    assert.equal(safeReturnTo(path), "/library")
+  }
+  assert.equal(safeReturnTo("/connect?next=%2Flibrary%5C"), "/connect?next=%2Flibrary%5C")
+})
+
 test("rejects control characters and oversized values", () => {
   assert.equal(safeReturnTo("/library\n//evil.com"), "/library")
   assert.equal(safeReturnTo("/library\t"), "/library")

@@ -21,8 +21,17 @@ interface AuthEntryProps {
 async function readClaudeEntry(error: unknown): Promise<ClaudeEntry | null> {
   if (!isClaudeSignInEnabled()) return null
   const claudeError = isClaudeAuthError(error) ? error : null
-  const prefill = claudeError === "account_not_linked" ? await readClaudeOtpPrefill() : null
-  return { error: claudeError, prefillEmail: prefill?.email ?? null }
+  return { error: claudeError, prefillEmail: claudeError === "account_not_linked" ? await readPrefillEmail() : null }
+}
+
+/** Only saves typing, so a failed read must not take the form down with it. */
+async function readPrefillEmail() {
+  try {
+    return (await readClaudeOtpPrefill())?.email ?? null
+  } catch {
+    console.error("Unable to read the Claude email prefill")
+    return null
+  }
 }
 
 export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {

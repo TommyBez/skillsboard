@@ -1,5 +1,5 @@
-/* Anthropic's "Claude buttons" CSS, kept as published apart from `.dark`,
-   the disabled cursor and the pending spinner:
+/* Anthropic's "Claude buttons" CSS, kept as published apart from `.dark`
+   and the disabled cursor:
    https://platform.claude.com/docs/en/manage-claude/oauth-apps/buttons
    Their guidelines allow only size and light/dark to change, so no design
    system token belongs here. */
@@ -52,11 +52,6 @@
   flex: none;
   width: calc(20em / 14);
   height: calc(20em / 14);
-}
-
-.claude-button .claude-button-spinner {
-  width: 1em;
-  height: 1em;
 }
 
 .dark .claude-button {

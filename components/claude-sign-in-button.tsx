@@ -1,5 +1,3 @@
-import { Loader2Icon } from "lucide-react"
-
 import "@/app/styles/claude-button.css"
 import type { ClaudeAuthPage } from "@/lib/claude-auth/contract"
 
@@ -27,7 +25,6 @@ export function ClaudeSignInButton({ mode, pending, disabled, onClick }: ClaudeS
         <path fill="#D97757" d={CLAUDE_LOGO_PATH} />
       </svg>
       {mode === "sign-up" ? "Sign up with Claude" : "Sign in with Claude"}
-      {pending ? <Loader2Icon className="claude-button-spinner animate-spin" aria-hidden="true" /> : null}
     </button>
   )
 }

@@ -222,24 +222,16 @@ test("the connect page does not wait on app context", () => {
 
 test("OTP success identifies first, flushes the auth event, then reloads the destination", async () => {
   const authForm = await readText("../components/auth-form.tsx")
-  const authOutcome = await readText("../lib/auth-outcome.ts")
-  assertPatternsInOrder(
-    authOutcome,
-    [
-      /await syncPostHogIdentity\(\{ userId: String\(user\.id\) \}\)/,
-      /captureAnalyticsEvent\(event, properties, \{ send_instantly: true \}\)/,
-    ],
-    "Auth outcome",
-  )
   assertPatternsInOrder(
     authForm,
     [
-      /const destination = continueHref \?\? destinationAfterOtp\(returnTo, mode\)/,
-      /await captureAuthOutcome\(user, "email_otp", signupContext\)/,
-      /window\.location\.assign\(destination\)/,
+      /await syncPostHogIdentity\(\{ userId \}\)/,
+      /captureAnalyticsEvent\([^)]*send_instantly: true/,
+      /window\.location\.assign\(nextUrl\)/,
     ],
     "OTP success",
   )
+  assert.match(authForm, /const destination = continueHref \?\? destinationAfterOtp\(returnTo, mode\)/)
   assert.doesNotMatch(authForm, /activeOrganizationId|authClient\.getSession\(/)
   assert.doesNotMatch(authForm, /router\.(?:push|refresh|replace)\(/)
 })
