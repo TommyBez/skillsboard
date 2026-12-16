@@ -12,8 +12,8 @@ export const CLAUDE_INTENT_TTL = 300
 
 const intentSchema = z.object({
   sub: z.string().min(1),
-  email: z.string().email(),
-  userId: z.string().min(1),
+  email: z.email(),
+  userId: z.string().min(1).optional(),
   page: z.enum(["sign-in", "sign-up"]).optional(),
 })
 type Intent = z.infer<typeof intentSchema>
@@ -80,8 +80,10 @@ export function finalizeClaudeOtpIntent(
       .returning({ value: verification.value })
     if (!row) return null
 
-    const { sub, email, userId, page } = intentSchema.parse(JSON.parse(row.value))
-    if (otpUser.id !== userId || !otpUser.emailVerified || asciiEmail(otpUser.email) !== email) {
+    const { sub, email, userId: expectedUserId, page } = intentSchema.parse(JSON.parse(row.value))
+    const userId = otpUser.id
+    if ((expectedUserId !== undefined && userId !== expectedUserId) ||
+        !otpUser.emailVerified || asciiEmail(otpUser.email) !== email) {
       return null
     }
 

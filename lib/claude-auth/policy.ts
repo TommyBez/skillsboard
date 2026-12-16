@@ -1,6 +1,11 @@
 import type { ClaudeAuthError } from "./contract"
 
-const discoveryUrl = "https://identity.anthropic.com/users/.well-known/openid-configuration"
+const anthropicEndpoints = {
+  issuer: "https://identity.anthropic.com/users",
+  authorizationUrl: "https://auth.claude.com/oauth/authorize",
+  tokenUrl: "https://auth.claude.com/v1/oauth/token",
+  jwksUrl: "https://identity.anthropic.com/users/jwks.json",
+}
 
 export function getClaudeOAuthConfig(env: NodeJS.ProcessEnv = process.env) {
   const clientId = env.CLAUDE_OIDC_CLIENT_ID?.trim()
@@ -12,18 +17,24 @@ export function getClaudeOAuthConfig(env: NodeJS.ProcessEnv = process.env) {
   const localFixture =
     !env.VERCEL && (env.VERCEL_ENV ?? env.NODE_ENV) === "development" && testPort && /^\d{1,5}$/.test(testPort) &&
     Number(testPort) > 0 && Number(testPort) <= 65535
-  return {
-    clientId,
-    clientSecret,
-    discoveryUrl: localFixture
-      ? `http://127.0.0.1:${testPort}/.well-known/openid-configuration`
-      : discoveryUrl,
-  }
+  const issuer = `http://127.0.0.1:${testPort}`
+  const endpoints = localFixture ? {
+    issuer,
+    authorizationUrl: `${issuer}/authorize`,
+    tokenUrl: `${issuer}/token`,
+    jwksUrl: `${issuer}/jwks`,
+  } : anthropicEndpoints
+  return { clientId, clientSecret, ...endpoints }
 }
 
 export function asciiEmail(email: string | undefined) {
   return email && /^[\x21-\x7e]+$/.test(email) ? email.toLowerCase() : null
 }
+
+type LinkDecision =
+  | { kind: "owned" | "auto_link"; userId: string }
+  | { kind: "otp_required"; email: string; userId?: string }
+  | { kind: "new_user" | "conflict" | "invalid_email" }
 
 export function claudeLinkDecision({
   ownerId,
@@ -36,13 +47,20 @@ export function claudeLinkDecision({
   selectedUserId?: string
   email: string | null
   emailVerified: boolean
-  localUser?: { emailVerified: boolean }
-}) {
-  if (ownerId) return selectedUserId && selectedUserId !== ownerId ? "conflict" : "owned"
-  if (!email) return "invalid_email"
-  if (localUser?.emailVerified && emailVerified) return "auto_link"
-  if (selectedUserId || localUser) return "otp_required"
-  return "new_user"
+  localUser?: { id: string; emailVerified: boolean }
+}): LinkDecision {
+  if (ownerId) {
+    return selectedUserId && selectedUserId !== ownerId
+      ? { kind: "conflict" }
+      : { kind: "owned", userId: ownerId }
+  }
+  if (!email || (selectedUserId && localUser?.id !== selectedUserId)) {
+    return { kind: "invalid_email" }
+  }
+  if (!emailVerified || localUser?.emailVerified === false) {
+    return { kind: "otp_required", email, userId: localUser?.id }
+  }
+  return localUser ? { kind: "auto_link", userId: localUser.id } : { kind: "new_user" }
 }
 
 export function mapClaudeCallbackError(code: string | null): ClaudeAuthError {

@@ -8,6 +8,9 @@ const redirectUri = `${appOrigin}/api/auth/callback/claude`
 const clientId = "skillsboard-claude-fixture"
 const clientSecret = "fixture-only"
 const codes = new Map()
+let stallNextJwks = false
+let stalledJwksRequests = 0
+let discoveryRequests = 0
 const algorithms = {
   ES256: { ...generateKeyPairSync("ec", { namedCurve: "P-256" }), hash: "sha256" },
   ES384: { ...generateKeyPairSync("ec", { namedCurve: "P-384" }), hash: "sha384" },
@@ -29,7 +32,12 @@ function jwt(claims, alg) {
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, issuer)
+  if (url.pathname === "/health") {
+    return json(response, 200, { stalledJwksRequests, discoveryRequests })
+  }
   if (url.pathname === "/.well-known/openid-configuration") {
+    discoveryRequests++
+    if (process.env.CLAUDE_FIXTURE_STALL_DISCOVERY === "true") return
     return json(response, 200, {
       issuer,
       authorization_endpoint: `${issuer}/authorize`,
@@ -41,6 +49,11 @@ const server = createServer(async (request, response) => {
     })
   }
   if (url.pathname === "/jwks") {
+    if (stallNextJwks) {
+      stallNextJwks = false
+      stalledJwksRequests++
+      return
+    }
     return json(response, 200, {
       keys: Object.entries(algorithms).map(([alg, { publicKey }]) => ({
         ...publicKey.export({ format: "jwk" }), alg, kid: alg, use: "sig",
@@ -105,6 +118,7 @@ const server = createServer(async (request, response) => {
       iss: issuer, aud: clientId, iat: now, exp: now + 300,
       nonce: record.mode === "wrong_nonce" ? "wrong-nonce" : record.nonce,
     }
+    if (record.mode === "stalled_jwks") stallNextJwks = true
     return json(response, 200, {
       token_type: "Bearer",
       access_token: "fixture-access-token",

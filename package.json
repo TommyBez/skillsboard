@@ -74,6 +74,7 @@
     "drizzle-orm": "^0.45.3",
     "fflate": "^0.8.3",
     "input-otp": "^1.5.0",
+    "jose": "6.2.12",
     "lucide-react": "^1.52.0",
     "mcp-handler": "^2.3.0",
     "motion": "^14.9.0",
