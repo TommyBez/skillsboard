@@ -11,6 +11,13 @@ import {
   getTrustedOrigins,
   isPreviewTestSignInEmail,
 } from "@/lib/auth-environment"
+import {
+  claudeAuthPlugin,
+  claudeDatabaseHooks,
+  claudeProvider,
+  isClaudeSignInEnabled,
+  validateClaudeUser,
+} from "@/lib/claude-auth/plugin"
 import { sendSignInOtp } from "@/lib/email/send-sign-in-otp"
 import { sendTeamInvitation } from "@/lib/email/send-team-invitation"
 import { pool } from "@/lib/db"
@@ -26,7 +33,13 @@ export const auth = betterAuth({
   baseURL: resolveAuthBaseUrl(),
   trustedOrigins: getTrustedOrigins(),
   session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
+  ...(isClaudeSignInEnabled() ? {
+    databaseHooks: claudeDatabaseHooks,
+    user: { validateUserInfo: validateClaudeUser },
+  } : {}),
   plugins: [
+    claudeProvider,
+    claudeAuthPlugin,
     emailOTP({
       otpLength: 6,
       expiresIn: otpExpiresInSeconds,

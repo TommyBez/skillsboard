@@ -1,3 +1,5 @@
+import type { ClaudeAuthError, ClaudeAuthPage } from "@/lib/claude-auth/contract"
+
 type NonTeamEventPropertiesMap = {
   landing_cta_clicked: {
     destination: "/library" | "/sign-up"
@@ -148,11 +150,18 @@ type NonTeamEventPropertiesMap = {
     signup_context: "new_team" | "team_invitation"
   }
   user_signed_up: {
-    method: "email_otp"
+    method: "email_otp" | "claude"
     signup_context: "new_team" | "team_invitation"
   }
   user_signed_in: {
-    method: "email_otp"
+    method: "email_otp" | "claude"
+  }
+  claude_account_linked: {
+    link_type: "auto_verified_email" | "after_otp"
+  }
+  claude_sign_in_failed: {
+    reason: ClaudeAuthError
+    page: ClaudeAuthPage
   }
   user_signed_out: Record<never, never>
 }

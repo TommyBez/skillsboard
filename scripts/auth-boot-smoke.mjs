@@ -16,6 +16,8 @@ import { setTimeout as delay } from "node:timers/promises"
 const port = process.env.PORT?.trim() || "3200"
 const origin = `http://localhost:${port}`
 const startupTimeoutMs = 60_000
+const claudeDiscoveryUnavailable = process.argv.includes("--claude-discovery-unavailable")
+const claudeErrorPage = "/sign-in?returnTo=%2Flibrary"
 
 const checks = [
   {
@@ -26,6 +28,15 @@ const checks = [
     path: "/api/auth/get-session",
     // Anonymous request: Better Auth answers 200 with a null session.
     validate: (body) => body === null || typeof body === "object",
+  },
+  {
+    path: "/api/auth/sign-in/social",
+    method: "POST",
+    body: { provider: "claude", errorCallbackURL: claudeErrorPage },
+    status: claudeDiscoveryUnavailable ? 302 : 404,
+    validate: (body, response) => claudeDiscoveryUnavailable
+      ? response.headers.get("location") === `${origin}${claudeErrorPage}&error=provider_error`
+      : body?.code === "PROVIDER_NOT_FOUND",
   },
   {
     path: "/.well-known/oauth-authorization-server",
@@ -80,8 +91,13 @@ async function waitForServer() {
 let failed = false
 try {
   await waitForServer()
-  for (const { path, validate } of checks) {
-    const response = await fetch(origin + path, { headers: { accept: "application/json" } })
+  for (const { path, method = "GET", body: payload, status = 200, validate } of checks) {
+    const response = await fetch(origin + path, {
+      method,
+      redirect: "manual",
+      headers: { accept: "application/json", ...(payload ? { "content-type": "application/json", origin } : {}) },
+      body: payload ? JSON.stringify(payload) : undefined,
+    })
     const text = await response.text()
     let body
     try {
@@ -89,9 +105,9 @@ try {
     } catch {
       body = undefined
     }
-    const passed = response.status === 200 && validate(body)
+    const passed = response.status === status && validate(body, response)
     failed ||= !passed
-    console.log(`${passed ? "PASS" : "FAIL"} ${response.status} GET ${path}`)
+    console.log(`${passed ? "PASS" : "FAIL"} ${response.status} ${method} ${path}`)
     if (!passed) console.log(`  body: ${text.slice(0, 500)}`)
   }
 } catch (error) {

@@ -131,6 +131,14 @@ jobs:
       - name: Boot the app and check auth routes
         run: pnpm smoke:auth
 
+      - name: Claude discovery unavailable
+        env:
+          CLAUDE_SIGN_IN_ENABLED: "true"
+          CLAUDE_OIDC_CLIENT_ID: skillsboard-claude-fixture
+          CLAUDE_OIDC_CLIENT_SECRET: fixture-only
+          CLAUDE_OIDC_FIXTURE_PORT: "34917"
+        run: pnpm smoke:auth --claude-discovery-unavailable
+
   mcp-runtime:
     name: MCP runtime
     runs-on: ubuntu-latest
@@ -198,6 +206,9 @@ jobs:
 
       - name: MCP runtime tests
         run: pnpm test:mcp
+
+      - name: Claude OIDC runtime tests
+        run: pnpm exec playwright test --config playwright.claude.config.ts
 
       - name: Upload Playwright artifacts
         if: failure()
