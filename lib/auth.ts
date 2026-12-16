@@ -34,6 +34,7 @@ export const auth = betterAuth({
   trustedOrigins: getTrustedOrigins(),
   session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
   ...(isClaudeSignInEnabled() ? {
+    account: { updateAccountOnSignIn: false },
     databaseHooks: claudeDatabaseHooks,
     user: { validateUserInfo: validateClaudeUser },
   } : {}),

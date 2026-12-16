@@ -1,8 +1,9 @@
 import { eq } from "drizzle-orm"
 import { toNextJsHandler } from "better-auth/next-js"
-import { connection } from "next/server"
+import { connection, type NextRequest } from "next/server"
 
 import { auth } from "@/lib/auth"
+import { withClaudeCallbackErrorRedirect } from "@/lib/claude-auth/callback"
 import { db } from "@/lib/db"
 import { oauthClient } from "@/lib/db/schema"
 import {
@@ -12,15 +13,15 @@ import {
 
 const handler = toNextJsHandler(auth.handler)
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   await connection()
-  return handler.GET(request)
+  return withClaudeCallbackErrorRedirect(request, handler.GET)
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   const url = new URL(request.url)
   if (!url.pathname.endsWith("/oauth2/register")) {
-    return handler.POST(request)
+    return withClaudeCallbackErrorRedirect(request, handler.POST)
   }
 
   const contentType = request.headers.get("content-type") ?? ""

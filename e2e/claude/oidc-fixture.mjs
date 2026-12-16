@@ -10,7 +10,7 @@ const clientSecret = "fixture-only"
 const codes = new Map()
 let stallNextJwks = false
 let stalledJwksRequests = 0
-let discoveryRequests = 0
+let stalledTokenRequests = 0
 const algorithms = {
   ES256: { ...generateKeyPairSync("ec", { namedCurve: "P-256" }), hash: "sha256" },
   ES384: { ...generateKeyPairSync("ec", { namedCurve: "P-384" }), hash: "sha384" },
@@ -33,20 +33,7 @@ function jwt(claims, alg) {
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, issuer)
   if (url.pathname === "/health") {
-    return json(response, 200, { stalledJwksRequests, discoveryRequests })
-  }
-  if (url.pathname === "/.well-known/openid-configuration") {
-    discoveryRequests++
-    if (process.env.CLAUDE_FIXTURE_STALL_DISCOVERY === "true") return
-    return json(response, 200, {
-      issuer,
-      authorization_endpoint: `${issuer}/authorize`,
-      token_endpoint: `${issuer}/token`,
-      userinfo_endpoint: `${issuer}/userinfo`,
-      jwks_uri: `${issuer}/jwks`,
-      id_token_signing_alg_values_supported: Object.keys(algorithms),
-      authorization_response_iss_parameter_supported: true,
-    })
+    return json(response, 200, { stalledJwksRequests, stalledTokenRequests })
   }
   if (url.pathname === "/jwks") {
     if (stallNextJwks) {
@@ -111,6 +98,10 @@ const server = createServer(async (request, response) => {
         params.get("grant_type") !== "authorization_code" || params.get("redirect_uri") !== redirectUri ||
         record.mode === "token_error") {
       return json(response, 400, { error: "invalid_grant" })
+    }
+    if (record.mode === "stalled_token") {
+      stalledTokenRequests++
+      return
     }
     const now = Math.floor(Date.now() / 1000)
     const claims = {

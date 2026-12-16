@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto"
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth"
 import {
   addOAuthServerContext,
@@ -7,6 +6,7 @@ import {
   createAuthMiddleware,
   getOAuthState,
 } from "better-auth/api"
+import { authorizationCodeRequest, getOAuth2Tokens } from "better-auth/oauth2"
 import { genericOAuth } from "better-auth/plugins/generic-oauth"
 import { createRemoteJWKSet, decodeJwt } from "jose"
 import { z } from "zod"
@@ -16,8 +16,6 @@ import {
   claudeErrorDestination,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ID,
-  type ClaudeAuthError,
-  type ClaudeAuthPage,
   type ClaudeOtpPrefill,
 } from "@/lib/claude-auth/contract"
 import {
@@ -36,6 +34,7 @@ import {
   getClaudeOAuthConfig,
   mapClaudeCallbackError,
 } from "@/lib/claude-auth/policy"
+import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
 import { capturePostHogEvent } from "@/lib/posthog-server"
 
 type OAuthState = NonNullable<Awaited<ReturnType<typeof getOAuthState>>>
@@ -60,6 +59,9 @@ const profileSchema = z.object({
   iat: z.number(),
 })
 
+const tokenEndpointAuth = { method: "client_secret_post" } as const
+const providerRequestTimeoutMs = 3000
+
 const genericClaude = genericOAuth({
   config: oauthConfig ? [{
     providerId: CLAUDE_PROVIDER_ID,
@@ -68,12 +70,32 @@ const genericClaude = genericOAuth({
     authorizationUrl: oauthConfig.authorizationUrl,
     tokenUrl: oauthConfig.tokenUrl,
     scopes: ["openid", "email", "profile"],
-    tokenEndpointAuth: { method: "client_secret_post" },
+    tokenEndpointAuth,
     disableProviderLogout: true,
     accountSubject: ({ profile }) => profile.id ?? "",
+    async getToken(code) {
+      // Keep Better Auth's request construction and token mapping. Bound the
+      // HTTP request here because its default exchange has no timeout option.
+      const { body, headers } = await authorizationCodeRequest({
+        ...code,
+        options: { clientId: oauthConfig.clientId, clientSecret: oauthConfig.clientSecret },
+        tokenEndpoint: oauthConfig.tokenUrl,
+        tokenEndpointAuth,
+      })
+      const response = await fetch(oauthConfig.tokenUrl, {
+        method: "POST",
+        body,
+        headers,
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.timeout(providerRequestTimeoutMs),
+      })
+      if (!response.ok) throw new Error(`Claude token exchange returned HTTP ${response.status}`)
+      return getOAuth2Tokens(z.record(z.string(), z.unknown()).parse(await response.json()))
+    },
     async getUserInfo({ idToken }) {
       const state = await getOAuthState()
-      if (state?.serverContext?.provider !== CLAUDE_PROVIDER_ID || !idToken) return null
+      if (state?.serverContext?.provider !== CLAUDE_PROVIDER_ID || state.link || !idToken) return null
 
       try {
         // genericOAuth verifies the ID token before calling getUserInfo.
@@ -86,7 +108,6 @@ const genericClaude = genericOAuth({
         const localUser = !owner && email ? await findClaudeEmailMatch(email) : undefined
         const decision = claudeLinkDecision({
           ownerId: owner?.id,
-          selectedUserId: state.link?.userId,
           email,
           emailVerified: profile.email_verified === true,
           localUser,
@@ -105,8 +126,7 @@ const genericClaude = genericOAuth({
           name: profile.name || profileEmail.split("@")[0],
         }
       } catch {
-        console.error("Unable to resolve the Claude profile")
-        return null
+        throw new Error("Unable to resolve the Claude profile")
       }
     },
   }] : [],
@@ -124,7 +144,7 @@ export const claudeProvider = {
     // same provider instance held by genericOAuth so it uses its built-in verifier.
     provider.issuer = oauthConfig.issuer
     provider.idToken = {
-      jwks: createRemoteJWKSet(new URL(oauthConfig.jwksUrl), { timeoutDuration: 3000 }),
+      jwks: createRemoteJWKSet(new URL(oauthConfig.jwksUrl), { timeoutDuration: providerRequestTimeoutMs }),
       issuer: oauthConfig.issuer,
       audience: oauthConfig.clientId,
       algorithms: ["ES256"],
@@ -155,12 +175,6 @@ export const claudeDatabaseHooks: BetterAuthOptions["databaseHooks"] = {
         }
       },
     },
-    update: {
-      async before(account) {
-        if (account.providerId !== CLAUDE_PROVIDER_ID) return
-        return { data: { ...account, ...discardedProviderTokens } }
-      },
-    },
   },
 }
 
@@ -177,22 +191,6 @@ export const validateClaudeUser: NonNullable<BetterAuthOptions["user"]>["validat
       return { error: "already_linked_other_user" }
     }
   }
-
-function authPage(url: string | undefined, baseURL: string): ClaudeAuthPage | undefined {
-  if (!url) return
-  const path = new URL(url, baseURL).pathname
-  if (path === "/sign-in") return "sign-in"
-  if (path === "/sign-up") return "sign-up"
-}
-
-function captureFailure(reason: ClaudeAuthError, page: ClaudeAuthPage | undefined) {
-  if (!page) return
-  capturePostHogEvent({
-    event: "claude_sign_in_failed",
-    distinctId: randomUUID(),
-    properties: { page, reason, $process_person_profile: false },
-  })
-}
 
 type AuthHook = Parameters<typeof createAuthMiddleware>[0]
 type HookContext = Parameters<AuthHook>[0]
@@ -236,6 +234,9 @@ export const claudeAuthPlugin = {
     before: [{
       matcher: isClaudeEntry,
       handler: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/link-social") {
+          throw new APIError("NOT_FOUND", { code: "PROVIDER_NOT_FOUND" })
+        }
         if (ctx.body.idToken) throw new APIError("BAD_REQUEST", { code: "CLAUDE_CODE_FLOW_REQUIRED" })
         await addOAuthServerContext({ provider: CLAUDE_PROVIDER_ID })
         return { context: { body: { ...ctx.body, scopes: [] } } }
@@ -249,27 +250,6 @@ export const claudeAuthPlugin = {
           : ctx.query.error === "access_denied" ? "access_denied" : ctx.query.error ? "provider_error" : undefined
         // Better Auth still parses and consumes state before redirecting on the error.
         if (error) return { context: { query: { ...ctx.query, error, error_description: "" } } }
-
-        const createAccount = ctx.context.internalAdapter.createAccount
-        const createClaudeAccount: typeof createAccount = async (account) => {
-          try {
-            return await createAccount(account)
-          } catch (error) {
-            const state = await getOAuthState()
-            if (account.providerId !== CLAUDE_PROVIDER_ID || !state?.link ||
-                state.serverContext?.provider !== CLAUDE_PROVIDER_ID) throw error
-
-            const reason = error && typeof error === "object" &&
-              "code" in error && error.code === "23505" &&
-              "constraint" in error && error.constraint === "account_pkey"
-              ? "already_linked_other_user"
-              : "provider_error"
-            const { baseURL } = ctx.context
-            throw ctx.redirect(claudeErrorDestination(state.errorURL ?? `${baseURL}/error`, baseURL, reason))
-          }
-        }
-        // Explicit linking lets write failures escape the core callback.
-        return { context: { context: { internalAdapter: { createAccount: createClaudeAccount } } } }
       }),
     }],
     after: [{
@@ -280,9 +260,8 @@ export const claudeAuthPlugin = {
         const isClaudeState = state?.serverContext?.provider === CLAUDE_PROVIDER_ID
         const flow = isClaudeState && state ? flowByState.get(state) : undefined
         const location = responseHeaders?.get("location")
-        const page = authPage(isClaudeState ? state?.errorURL : undefined, baseURL)
-        const successfulLink = state?.link && state.callbackURL === location
-        if (isClaudeState && (newSession || successfulLink)) {
+        const page = claudeAuthPage(isClaudeState ? state?.errorURL : undefined, baseURL)
+        if (isClaudeState && newSession) {
           if (flow?.decision.kind === "auto_link" && flow.attemptedUserId) {
             capturePostHogEvent({
               event: "claude_account_linked",
@@ -303,13 +282,13 @@ export const claudeAuthPlugin = {
           ? destination
           : `${baseURL}/error`
 
-        let reason = isClaudeState ? mapClaudeCallbackError(frameworkCode) : INVALID_CALLBACK
+        let reason = isClaudeState || (!state && frameworkCode === "internal_server_error")
+          ? mapClaudeCallbackError(frameworkCode)
+          : INVALID_CALLBACK
         const decision = flow?.decision
-        let sameOwnerWon = false
         try {
           const winner = flow?.attemptedUserId ? await findClaudeOwner(flow.sub) : undefined
-          sameOwnerWon = !!winner && winner.id === flow?.attemptedUserId
-          if (decision?.kind === "conflict" || (winner && !sameOwnerWon)) {
+          if (winner && winner.id !== flow?.attemptedUserId) {
             reason = "already_linked_other_user"
           } else if (flow && decision?.kind === "otp_required") {
             const cookie = intentCookie(ctx)
@@ -325,10 +304,7 @@ export const claudeAuthPlugin = {
           ctx.context.logger.error("Unable to complete Claude callback")
           reason = "provider_error"
         }
-        if (state?.link && sameOwnerWon && reason === "already_linked_other_user") {
-          throw ctx.redirect(state.callbackURL)
-        }
-        captureFailure(reason, page ?? authPage(safeDestination, baseURL))
+        captureClaudeFailure(reason, page ?? claudeAuthPage(safeDestination, baseURL), ctx.getCookie)
         throw ctx.redirect(claudeErrorDestination(safeDestination, baseURL, reason))
       }),
     }, {
@@ -351,7 +327,7 @@ export const claudeAuthPlugin = {
             })
           } else if (result?.status === "conflict") {
             ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "already_linked_other_user")
-            captureFailure("already_linked_other_user", result.page)
+            captureClaudeFailure("already_linked_other_user", result.page, ctx.getCookie)
           }
         } catch {
           ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "provider_error")

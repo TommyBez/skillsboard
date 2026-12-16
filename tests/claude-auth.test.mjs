@@ -18,23 +18,20 @@ for (const [label, input, result] of [
   ["both emails verified", { localUser }, "auto_link"],
   ["provider email unverified", { localUser, emailVerified: false }, "otp_required"],
   ["local email unverified", { localUser: { ...localUser, emailVerified: false } }, "otp_required"],
-  ["subject belongs to someone else", { ownerId: "owner", selectedUserId: "other" }, "conflict"],
-  ["same owner linking again", { ownerId: "owner", selectedUserId: "owner" }, "owned"],
   ["new subject with Unicode email", { email: null }, "invalid_email"],
   ["existing subject with Unicode email", { email: null, ownerId: "owner" }, "owned"],
 ]) {
   test(label, () => assert.equal(claudeLinkDecision({ ...claims, ...input }).kind, result))
 }
 
-test("OTP fallback binds the selected user and supports new emails", () => {
+test("OTP fallback binds an existing local user and supports new emails", () => {
   const unknownEmail = { ...claims, emailVerified: false }
   assert.deepEqual(claudeLinkDecision(unknownEmail), {
     kind: "otp_required", email: claims.email, userId: undefined,
   })
-  assert.deepEqual(claudeLinkDecision({ ...unknownEmail, localUser, selectedUserId: localUser.id }), {
+  assert.deepEqual(claudeLinkDecision({ ...unknownEmail, localUser }), {
     kind: "otp_required", email: claims.email, userId: localUser.id,
   })
-  assert.equal(claudeLinkDecision({ ...unknownEmail, localUser, selectedUserId: "different" }).kind, "invalid_email")
 })
 
 test("only ASCII email addresses participate in linking", () => {

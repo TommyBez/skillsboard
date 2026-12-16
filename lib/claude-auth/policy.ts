@@ -34,29 +34,21 @@ export function asciiEmail(email: string | undefined) {
 type LinkDecision =
   | { kind: "owned" | "auto_link"; userId: string }
   | { kind: "otp_required"; email: string; userId?: string }
-  | { kind: "new_user" | "conflict" | "invalid_email" }
+  | { kind: "new_user" | "invalid_email" }
 
 export function claudeLinkDecision({
   ownerId,
-  selectedUserId,
   email,
   emailVerified,
   localUser,
 }: {
   ownerId?: string
-  selectedUserId?: string
   email: string | null
   emailVerified: boolean
   localUser?: { id: string; emailVerified: boolean }
 }): LinkDecision {
-  if (ownerId) {
-    return selectedUserId && selectedUserId !== ownerId
-      ? { kind: "conflict" }
-      : { kind: "owned", userId: ownerId }
-  }
-  if (!email || (selectedUserId && localUser?.id !== selectedUserId)) {
-    return { kind: "invalid_email" }
-  }
+  if (ownerId) return { kind: "owned", userId: ownerId }
+  if (!email) return { kind: "invalid_email" }
   if (!emailVerified || localUser?.emailVerified === false) {
     return { kind: "otp_required", email, userId: localUser?.id }
   }
