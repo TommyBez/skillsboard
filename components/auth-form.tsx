@@ -126,7 +126,11 @@ export function AuthForm({
     takeClaudeAttempt()
     // Without an error the server redirected to errorCallbackURL, and reported why.
     if (!result || result.error) {
-      captureAnalyticsEvent("claude_sign_in_failed", { page: mode, reason: "provider_error" })
+      captureAnalyticsEvent("claude_sign_in_failed", {
+        page: mode,
+        reason: "provider_error",
+        $process_person_profile: false,
+      })
     }
     setError(claudeAuthErrorMessages.provider_error)
     setPendingAction(null)

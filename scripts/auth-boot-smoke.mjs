@@ -16,8 +16,6 @@ import { setTimeout as delay } from "node:timers/promises"
 const port = process.env.PORT?.trim() || "3200"
 const origin = `http://localhost:${port}`
 const startupTimeoutMs = 60_000
-const claudeDiscoveryUnavailable = process.argv.includes("--claude-discovery-unavailable")
-const claudeErrorPage = "/sign-in?returnTo=%2Flibrary"
 
 const checks = [
   {
@@ -32,17 +30,14 @@ const checks = [
   {
     path: "/api/auth/sign-in/social",
     method: "POST",
-    body: { provider: "claude", errorCallbackURL: claudeErrorPage },
-    status: claudeDiscoveryUnavailable ? 302 : 404,
-    validate: (body, response) => claudeDiscoveryUnavailable
-      ? response.headers.get("location") === `${origin}${claudeErrorPage}&error=provider_error`
-      : body?.code === "PROVIDER_NOT_FOUND",
+    body: { provider: "claude" },
+    status: 404,
+    validate: (body) => body?.code === "PROVIDER_NOT_FOUND",
   },
-  // The button follows the flag.
+  // Claude sign-in is off here, so the pages must not offer it.
   ...["/sign-in", "/sign-up"].map((path) => ({
     path,
-    validate: (_body, _response, html) =>
-      html.includes('type="email"') && /Sign (in|up) with Claude/.test(html) === claudeDiscoveryUnavailable,
+    validate: (_body, html) => html.includes('type="email"') && !/Sign (in|up) with Claude/.test(html),
   })),
   {
     path: "/.well-known/oauth-authorization-server",
@@ -111,7 +106,7 @@ try {
     } catch {
       body = undefined
     }
-    const passed = response.status === status && validate(body, response, text)
+    const passed = response.status === status && validate(body, text)
     failed ||= !passed
     console.log(`${passed ? "PASS" : "FAIL"} ${response.status} ${method} ${path}`)
     if (!passed) console.log(`  body: ${text.slice(0, 500)}`)

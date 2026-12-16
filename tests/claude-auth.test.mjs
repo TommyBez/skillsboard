@@ -8,22 +8,34 @@ import {
   mapClaudeCallbackError,
 } from "../lib/claude-auth/policy.ts"
 
-const localUser = { emailVerified: true }
+const localUser = { id: "local", emailVerified: true }
 const claims = { email: "person@example.invalid", emailVerified: true }
 
 for (const [label, input, result] of [
   ["sub owner wins", { ownerId: "owner", localUser }, "owned"],
-  ["new subject and email", {}, "new_user"],
+  ["new subject and verified email", {}, "new_user"],
+  ["new subject and unverified email", { emailVerified: false }, "otp_required"],
   ["both emails verified", { localUser }, "auto_link"],
   ["provider email unverified", { localUser, emailVerified: false }, "otp_required"],
-  ["local email unverified", { localUser: { emailVerified: false } }, "otp_required"],
+  ["local email unverified", { localUser: { ...localUser, emailVerified: false } }, "otp_required"],
   ["subject belongs to someone else", { ownerId: "owner", selectedUserId: "other" }, "conflict"],
   ["same owner linking again", { ownerId: "owner", selectedUserId: "owner" }, "owned"],
   ["new subject with Unicode email", { email: null }, "invalid_email"],
   ["existing subject with Unicode email", { email: null, ownerId: "owner" }, "owned"],
 ]) {
-  test(label, () => assert.equal(claudeLinkDecision({ ...claims, ...input }), result))
+  test(label, () => assert.equal(claudeLinkDecision({ ...claims, ...input }).kind, result))
 }
+
+test("OTP fallback binds the selected user and supports new emails", () => {
+  const unknownEmail = { ...claims, emailVerified: false }
+  assert.deepEqual(claudeLinkDecision(unknownEmail), {
+    kind: "otp_required", email: claims.email, userId: undefined,
+  })
+  assert.deepEqual(claudeLinkDecision({ ...unknownEmail, localUser, selectedUserId: localUser.id }), {
+    kind: "otp_required", email: claims.email, userId: localUser.id,
+  })
+  assert.equal(claudeLinkDecision({ ...unknownEmail, localUser, selectedUserId: "different" }).kind, "invalid_email")
+})
 
 test("only ASCII email addresses participate in linking", () => {
   assert.equal(asciiEmail("A.B+test@EXAMPLE.invalid"), "a.b+test@example.invalid")
@@ -37,11 +49,11 @@ test("Claude is disabled by default and requires both credentials", () => {
   assert.equal(getClaudeOAuthConfig({ CLAUDE_SIGN_IN_ENABLED: "true", CLAUDE_OIDC_CLIENT_ID: "test" }), null)
   assert.equal(getClaudeOAuthConfig({ ...credentials, CLAUDE_SIGN_IN_ENABLED: "false" }), null)
   const enabled = { ...credentials, CLAUDE_SIGN_IN_ENABLED: "true" }
-  const prod = "https://identity.anthropic.com/users/.well-known/openid-configuration"
-  assert.equal(getClaudeOAuthConfig(enabled)?.discoveryUrl, prod)
+  const prod = "https://identity.anthropic.com/users/jwks.json"
+  assert.equal(getClaudeOAuthConfig(enabled)?.jwksUrl, prod)
   const local = { ...enabled, VERCEL_ENV: "development", CLAUDE_OIDC_FIXTURE_PORT: "3417" }
-  assert.equal(getClaudeOAuthConfig(local)?.discoveryUrl, "http://127.0.0.1:3417/.well-known/openid-configuration")
-  assert.equal(getClaudeOAuthConfig({ ...local, VERCEL: "1" })?.discoveryUrl, prod)
+  assert.equal(getClaudeOAuthConfig(local)?.jwksUrl, "http://127.0.0.1:3417/jwks")
+  assert.equal(getClaudeOAuthConfig({ ...local, VERCEL: "1" })?.jwksUrl, prod)
 })
 
 test("callback errors use the UI contract and preserve the original destination", () => {

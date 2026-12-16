@@ -165,6 +165,7 @@ type NonTeamEventPropertiesMap = {
   claude_sign_in_failed: {
     reason: ClaudeAuthError
     page: ClaudeAuthPage
+    $process_person_profile: false
   }
   user_signed_out: Record<never, never>
 }

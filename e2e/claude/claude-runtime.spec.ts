@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type APIRequestContext } from "@playwright/test"
 import { Pool } from "pg"
 
@@ -37,7 +37,7 @@ function post(browser: APIRequestContext, path: string, data: object) {
 
 async function start(
   browser: APIRequestContext,
-  claims: { sub: string; email: string; email_verified?: true; name?: string },
+  claims: { sub: string; email: string | null; email_verified?: true | null; name?: string | null },
   mode?: string,
   path = "sign-in/social",
 ) {
@@ -101,12 +101,33 @@ async function ownerIds(sub: string) {
   return rows.map(({ userId }) => userId)
 }
 
+test("stalled discovery and JWKS leave OTP and session routes responsive", async ({ request, playwright }) => {
+  const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
+  const authorized = await start(request, { ...identity("slow-jwks"), email_verified: true }, "stalled_jwks")
+  const pendingCallback = callback(request, authorized)
+  const other = await playwright.request.newContext({ baseURL: origin, timeout: 1_500 })
+  try {
+    await expect.poll(async () => {
+      const status = await other.get(`${fixture}/health`)
+      return (await status.json()).stalledJwksRequests
+    }, { timeout: 1_500 }).toBe(1)
+    const email = identity("otp-during-jwks").email
+    const [session] = await Promise.all([currentUser(other), sendOtp(other, email)])
+    expect(session).toBeNull()
+    const status = await other.get(`${fixture}/health`)
+    expect((await status.json()).discoveryRequests).toBe(0)
+  } finally {
+    await other.dispose()
+    expectError(await pendingCallback, "provider_error")
+  }
+})
+
 test("new user and returning subject use their respective callback URLs", async ({ request, playwright }) => {
   const claims = identity("new")
-  const login = await callback(request, await start(request, { ...claims, name: "Claude Fixture" }))
+  const login = await callback(request, await start(request, { ...claims, name: "Claude Fixture", email_verified: true }))
   expect(login.href).toBe(origin + newUserPath)
   const owner = await currentUser(request)
-  expect(owner).toMatchObject({ email: claims.email, name: "Claude Fixture", emailVerified: false })
+  expect(owner).toMatchObject({ email: claims.email, name: "Claude Fixture", emailVerified: true })
   expect(await ownerIds(claims.sub)).toEqual([owner.id])
   const credentials = await pool.query(
     'SELECT "accessToken", "refreshToken", "idToken" FROM "account" WHERE "providerId" = $1 AND "accountId" = $2',
@@ -123,6 +144,13 @@ test("new user and returning subject use their respective callback URLs", async 
     }))
     expect(again.href).toBe(origin + successPath)
     expect(await currentUser(returning)).toMatchObject({ id: owner.id, email: claims.email })
+    const nullClaims = await callback(returning, await start(returning, {
+      sub: claims.sub, email: null, email_verified: null, name: null,
+    }))
+    expect(nullClaims.href).toBe(origin + successPath)
+    expect(await currentUser(returning)).toMatchObject({ id: owner.id, name: "Claude Fixture" })
+    expect((await otp(returning, claims.email)).userId).toBe(owner.id)
+    expect(await ownerIds(claims.sub)).toEqual([owner.id])
   } finally {
     await returning.dispose()
   }
@@ -130,7 +158,7 @@ test("new user and returning subject use their respective callback URLs", async 
 
 test("name defaults to the email local part; verified emails link to the same user", async ({ request }) => {
   const fresh = identity("name")
-  await callback(request, await start(request, fresh))
+  await callback(request, await start(request, { ...fresh, email_verified: true }))
   expect((await currentUser(request)).name).toBe(fresh.email.split("@")[0])
 
   const claims = identity("auto")
@@ -179,7 +207,7 @@ for (const mode of ["same_email", "different_email", "expired", "conflict", "tam
     if (mode === "conflict") {
       const other = await playwright.request.newContext({ baseURL: origin })
       try {
-        const profile = { sub: claims.sub, email: identity("winner").email }
+        const profile = { sub: claims.sub, email: identity("winner").email, email_verified: true as const }
         await callback(other, await start(other, profile))
         otherOwnerId = (await currentUser(other)).id
       } finally {
@@ -250,11 +278,13 @@ test("a verified Claude email alone cannot link to an unverified local user", as
     "account_not_linked")
   expect(await currentUser(request)).toBeNull()
   expect(await ownerIds(claims.sub)).toEqual([])
+  const { userId } = await otp(request, claims.email)
+  expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
 test("explicit linking rejects a subject already owned by a different user", async ({ request }) => {
   const claims = identity("owned")
-  await callback(request, await start(request, claims))
+  await callback(request, await start(request, { ...claims, email_verified: true }))
   const owner = await currentUser(request)
   const other = identity("explicit-other")
   const { userId } = await otp(request, other.email)
@@ -262,6 +292,155 @@ test("explicit linking rejects a subject already owned by a different user", asy
   expectError(await callback(request, redirect), "already_linked_other_user")
   expect(await currentUser(request)).toMatchObject({ id: userId })
   expect(await ownerIds(claims.sub)).toEqual([owner.id])
+})
+
+for (const sameOwner of [false, true]) {
+  test(`a concurrent explicit link handles ${sameOwner ? "the same owner" : "another owner"}`, async ({ request }) => {
+    const claims = identity("explicit-race")
+    const { userId } = await otp(request, claims.email)
+    const redirect = await start(request, { ...claims, email_verified: true }, undefined, "link-social")
+    const winnerId = sameOwner ? userId : randomUUID()
+    if (!sameOwner) {
+      await pool.query(
+        'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
+        [winnerId, "Fixture winner", identity("race-owner").email],
+      )
+    }
+    const locker = await pool.connect()
+    await locker.query("BEGIN")
+    let pending: ReturnType<typeof callback> | undefined
+    try {
+      await locker.query('LOCK TABLE "account" IN SHARE ROW EXCLUSIVE MODE')
+      pending = callback(request, redirect)
+      await expect.poll(async () => {
+        const locks = await pool.query(
+          "SELECT pid FROM pg_locks WHERE relation = 'account'::regclass AND mode = 'RowExclusiveLock' AND NOT granted",
+        )
+        return locks.rowCount
+      }, { timeout: 5_000 }).toBe(1)
+      const accountId = `claude:${createHash("sha256").update(claims.sub).digest("hex")}`
+      await locker.query(
+        'INSERT INTO "account" (id, "providerId", "accountId", "userId", "updatedAt") VALUES ($1, $2, $3, $4, now())',
+        [accountId, CLAUDE_PROVIDER_ID, claims.sub, winnerId],
+      )
+      await locker.query("COMMIT")
+      const destination = await pending
+      if (sameOwner) expect(destination.href).toBe(origin + successPath)
+      else expectError(destination, "already_linked_other_user")
+      expect(await ownerIds(claims.sub)).toEqual([winnerId])
+    } finally {
+      await locker.query("ROLLBACK")
+      locker.release()
+      await pending?.catch(() => undefined)
+    }
+  })
+}
+
+test("a failed profile lookup redirects with provider_error", async ({ request }) => {
+  const claims = { ...identity("lookup-failure"), email_verified: true as const }
+  const redirect = await start(request, claims)
+  const locker = await pool.connect()
+  await locker.query("BEGIN")
+  let pending: ReturnType<typeof callback> | undefined
+  try {
+    await locker.query('LOCK TABLE "account" IN ACCESS EXCLUSIVE MODE')
+    pending = callback(request, redirect)
+    await expect.poll(async () => {
+      const canceled = await pool.query<{ canceled: boolean }>(
+        "SELECT pg_cancel_backend(pid) AS canceled FROM pg_locks " +
+        "WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
+        "AND relation = 'account'::regclass AND mode = 'AccessShareLock' AND NOT granted",
+      )
+      return canceled.rows.some(({ canceled }) => canceled)
+    }, { timeout: 5_000 }).toBe(true)
+    expectError(await pending, "provider_error")
+  } finally {
+    await locker.query("ROLLBACK")
+    locker.release()
+    await pending?.catch(() => undefined)
+  }
+  expect(await currentUser(request)).toBeNull()
+  expect(await ownerIds(claims.sub)).toEqual([])
+})
+
+test("explicit linking with a matching unverified claim finishes after OTP for the selected user", async ({ request }) => {
+  const claims = identity("explicit-otp")
+  const { userId } = await otp(request, claims.email)
+  const redirect = await start(request, claims, undefined, "link-social")
+  expectError(await callback(request, redirect), "account_not_linked")
+  expect(await ownerIds(claims.sub)).toEqual([])
+  const storage = await request.storageState()
+  const cookie = storage.cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
+  expect(cookie?.httpOnly).toBe(true)
+  const intentId = decodeURIComponent(cookie?.value.split(".")[0] ?? "")
+  const { rows } = await pool.query<{ value: string }>('SELECT value FROM "verification" WHERE id = $1', [intentId])
+  expect(JSON.parse(rows[0].value)).toMatchObject({ ...claims, userId })
+
+  expect((await otp(request, claims.email)).userId).toBe(userId)
+  expect(await ownerIds(claims.sub)).toEqual([userId])
+})
+
+test("a new unverified email stays anonymous until OTP and then keeps its Claude link", async ({ request }) => {
+  const claims = identity("new-unverified")
+  expectError(await callback(request, await start(request, claims)), "account_not_linked")
+  expect(await currentUser(request)).toBeNull()
+  expect(await ownerIds(claims.sub)).toEqual([])
+  expect((await pool.query('SELECT id FROM "user" WHERE email = $1', [claims.email])).rowCount).toBe(0)
+
+  const inviterId = randomUUID()
+  const organizationId = randomUUID()
+  const invitationId = randomUUID()
+  await pool.query(
+    'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
+    [inviterId, "Fixture inviter", identity("inviter").email],
+  )
+  await pool.query(
+    'INSERT INTO "organization" (id, name, slug, "createdAt") VALUES ($1, $2, $1, now())',
+    [organizationId, "Fixture team"],
+  )
+  await pool.query(
+    'INSERT INTO "invitation" (id, "organizationId", email, role, "inviterId", "expiresAt") VALUES ($1, $2, $3, $4, $5, $6)',
+    [invitationId, organizationId, claims.email, "member", inviterId, new Date(Date.now() + 3_600_000)],
+  )
+  const acceptance = await post(request, "organization/accept-invitation", { invitationId })
+  expect(acceptance.status()).toBe(401)
+  const invitation = await pool.query('SELECT status FROM "invitation" WHERE id = $1', [invitationId])
+  expect(invitation.rows[0].status).toBe("pending")
+
+  const clientRedirect = "http://127.0.0.1:39101/callback"
+  const registration = await post(request, "oauth2/register", {
+    client_name: "Fixture MCP client",
+    application_type: "native",
+    redirect_uris: [clientRedirect],
+    response_types: ["code"],
+    grant_types: ["authorization_code"],
+    token_endpoint_auth_method: "none",
+    scope: "skills:read",
+  })
+  expect(registration.status()).toBeLessThan(300)
+  const { client_id: clientId } = await registration.json()
+  const challenge = createHash("sha256").update(randomBytes(32)).digest("base64url")
+  const params = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: clientRedirect,
+    scope: "skills:read",
+    resource: `${origin}/api/mcp`,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  })
+  const authorization = await request.get(`/api/auth/oauth2/authorize?${params}`, { maxRedirects: 0 })
+  expect(authorization.status()).toBe(302)
+  const login = new URL(authorization.headers().location, origin)
+  expect(login.origin).toBe(origin)
+  expect(login.pathname).toBe("/sign-in")
+  expect(login.searchParams.has("code")).toBe(false)
+
+  const { userId } = await otp(request, claims.email)
+  expect(await currentUser(request)).toMatchObject({ id: userId, emailVerified: true })
+  expect(await ownerIds(claims.sub)).toEqual([userId])
+  await otp(request, claims.email)
+  expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
 test("Unicode cannot match an ASCII user's email", async ({ request }) => {

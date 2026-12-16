@@ -12,8 +12,8 @@ export default defineConfig({
   webServer: [
     {
       command: "node e2e/claude/oidc-fixture.mjs",
-      url: `http://127.0.0.1:${fixturePort}/.well-known/openid-configuration`,
-      env,
+      url: `http://127.0.0.1:${fixturePort}/health`,
+      env: { ...env, CLAUDE_FIXTURE_STALL_DISCOVERY: "true" },
     },
     {
       command: `pnpm exec next start -p ${new URL(baseURL).port}`,

@@ -35,6 +35,9 @@ function identity(prefix: string): Claims {
   return { sub, email: `${sub}@skillsboard.invalid` }
 }
 
+/** Only an email Claude says is verified signs a new person in without a code. */
+const verifiedIdentity = (prefix: string): Claims => ({ ...identity(prefix), email_verified: true })
+
 async function answerAs(page: Page, claims: Claims, mode?: string) {
   await page.unroute(`${fixture}/authorize?*`)
   await page.route(`${fixture}/authorize?*`, (route) => {
@@ -69,6 +72,8 @@ const pathOf = (page: Page) => {
 }
 
 async function finishWithOtp(page: Page) {
+  const name = page.getByLabel("Your name")
+  if (await name.isVisible()) await name.fill("Claude UI fixture")
   await page.getByRole("button", { name: "Continue", exact: true }).click()
   await page.getByLabel("One-time code").fill("123456")
   await page.getByRole("button", { name: /^Verify/ }).click()
@@ -175,7 +180,7 @@ for (const { path, label, description } of [
 }
 
 test("a new person from /sign-up goes to onboarding", async ({ page }) => {
-  const claims = identity("ui-new")
+  const claims = verifiedIdentity("ui-new")
   await answerAs(page, claims)
   await page.goto("/sign-up")
   await claudeButton(page).click()
@@ -184,7 +189,7 @@ test("a new person from /sign-up goes to onboarding", async ({ page }) => {
 })
 
 test("/sign-in keeps returnTo through a failure and the retry", async ({ page }) => {
-  const claims: Claims = { ...identity("ui-return"), email_verified: true }
+  const claims = verifiedIdentity("ui-return")
   const userId = await createUser(claims.email)
   const signIn = "/sign-in?returnTo=%2Fprivacy%3Fview%3Da%252Cb"
   await page.goto(signIn)
@@ -206,7 +211,7 @@ test("/sign-in keeps returnTo through a failure and the retry", async ({ page })
 })
 
 test("an invitation survives a failure and the retry", async ({ page }) => {
-  const claims = identity("ui-invite")
+  const claims = verifiedIdentity("ui-invite")
   const invitation = `/invite/${randomUUID()}`
   await page.goto(invitation)
   await expect(page).toHaveURL(/\/sign-up\?returnTo=/)
@@ -221,7 +226,7 @@ test("an invitation survives a failure and the retry", async ({ page }) => {
 })
 
 test("an MCP request survives a failure and reaches consent", async ({ page }) => {
-  const claims = identity("ui-mcp")
+  const claims = verifiedIdentity("ui-mcp")
   const clientId = await openMcpRequest(page)
 
   await answerAs(page, claims, "access_denied")
@@ -258,6 +263,35 @@ for (const destination of ["returnTo", "invitation", "MCP"] as const) {
     if (destination === "MCP") await expectConsent(page, clientId)
     else await expect(page).toHaveURL(new RegExp(`${path}$`))
     expect(await claudeOwners(claims.sub)).toEqual([userId])
+  })
+}
+
+for (const destination of ["onboarding", "invitation", "MCP"] as const) {
+  test(`a new person with an unverified email confirms it from /sign-up and keeps the ${destination} step`, async ({ page }) => {
+    const claims = identity("ui-unverified")
+    const path = destination === "invitation" ? `/invite/${randomUUID()}` : "/onboarding"
+    let clientId = ""
+    if (destination === "MCP") {
+      clientId = await openMcpRequest(page)
+      await page.getByRole("link", { name: "Create an account" }).click()
+    } else {
+      await page.goto(destination === "invitation" ? path : "/sign-up")
+    }
+    await expect(page).toHaveURL(/\/sign-up/)
+
+    await answerAs(page, claims)
+    await claudeButton(page).click()
+    await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+    expect(new URL(page.url()).pathname).toBe("/sign-up")
+    await expect(page.getByLabel("Email")).toHaveValue(claims.email)
+    expect(await claudeOwners(claims.sub)).toEqual([])
+
+    await finishWithOtp(page)
+    if (destination === "MCP") await expectConsent(page, clientId)
+    else await expect(page).toHaveURL(new RegExp(`${path}$`))
+    const { rows } = await pool.query<{ id: string }>('SELECT id FROM "user" WHERE email = $1', [claims.email])
+    expect(rows).toHaveLength(1)
+    expect(await claudeOwners(claims.sub)).toEqual([rows[0].id])
   })
 }
 
