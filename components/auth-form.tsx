@@ -14,7 +14,7 @@ import {
   CLAUDE_PROVIDER_ID,
   type ClaudeAuthError,
 } from "@/lib/claude-auth/contract"
-import { claudeAuthErrorMessages } from "@/lib/claude-auth/messages"
+import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "@/lib/claude-auth/messages"
 import { ClaudeSignInButton } from "@/components/claude-sign-in-button"
 import { TermsNotice } from "@/components/terms-notice"
 import { ButtonPendingContent } from "@/components/button-pending-content"
@@ -215,8 +215,9 @@ export function AuthForm({
           : null
       await captureAuthOutcome(user, "email_otp", signupContext)
 
-      if (claudeLinkError === "already_linked_other_user") {
-        setError(claudeAuthErrorMessages.already_linked_other_user)
+      const linkErrorMessage = claudeOtpLinkErrorMessage(claudeLinkError)
+      if (linkErrorMessage) {
+        setError(linkErrorMessage)
         setStep("signed-in")
         return
       }

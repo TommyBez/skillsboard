@@ -4,7 +4,7 @@ import { test } from "node:test"
 import "./helpers/register-app-aliases.mjs"
 
 const { CLAUDE_AUTH_ERRORS } = await import("../lib/claude-auth/contract.ts")
-const { claudeAuthErrorMessages } = await import("../lib/claude-auth/messages.ts")
+const { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } = await import("../lib/claude-auth/messages.ts")
 const { rememberClaudeAttempt, takeClaudeAttempt } = await import("../lib/claude-auth/attempt.ts")
 const { authOutcomeEvent } = await import("../lib/auth-outcome.ts")
 const { getOAuthAuthorizeContinuePath, getOAuthQueryString } = await import("../lib/oauth-continue.ts")
@@ -31,6 +31,16 @@ test("every Claude error has its message, and none blames the person", () => {
   for (const message of Object.values(claudeAuthErrorMessages)) {
     assert.doesNotMatch(message, /declin|refus|denied|cancel/i)
   }
+})
+
+test("a failed link after the code never says the sign-in failed", () => {
+  assert.equal(
+    claudeOtpLinkErrorMessage("provider_error"),
+    "We couldn’t connect your Claude account. You can try again the next time you sign in.",
+  )
+  assert.equal(claudeOtpLinkErrorMessage("already_linked_other_user"), claudeAuthErrorMessages.already_linked_other_user)
+  assert.equal(claudeOtpLinkErrorMessage("toString"), null)
+  assert.equal(claudeOtpLinkErrorMessage(null), null)
 })
 
 test("a Claude error never joins the MCP request it returned to", () => {

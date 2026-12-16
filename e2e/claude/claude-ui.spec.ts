@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Pool } from "pg"
 
 import { CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
-import { claudeAuthErrorMessages } from "../../lib/claude-auth/messages"
+import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "../../lib/claude-auth/messages"
 
 /**
  * The browser half of Claude sign-in: click, fixture provider, return. The
@@ -311,6 +311,26 @@ test("the fallback says when someone else connected the Claude account first", a
   )
   await finishWithOtp(page)
   await expect(page.getByText(claudeAuthErrorMessages.already_linked_other_user)).toBeVisible()
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expect(page).toHaveURL(/\/terms$/)
+})
+
+test("the fallback says when the code worked but Claude could not be connected", async ({ page }) => {
+  const claims = identity("ui-link-failure")
+  await answerAs(page, claims)
+  await page.goto("/sign-in?returnTo=%2Fterms")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+
+  const broken = await pool.query(
+    "UPDATE \"verification\" SET value = '{}' WHERE id LIKE 'claude-otp:%' AND value::jsonb->>'sub' = $1",
+    [claims.sub],
+  )
+  expect(broken.rowCount).toBe(1)
+  await finishWithOtp(page)
+  await expect(page.getByText(claudeOtpLinkErrorMessage("provider_error") ?? "")).toBeVisible()
+  await expect(page.getByText(claims.email)).toBeVisible()
+  expect(await claudeOwners(claims.sub)).toEqual([])
   await page.getByRole("button", { name: "Continue", exact: true }).click()
   await expect(page).toHaveURL(/\/terms$/)
 })
