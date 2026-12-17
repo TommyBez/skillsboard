@@ -8,12 +8,11 @@ name: Cleanup Neon preview branch
 #   - repository variable NEON_PROJECT_ID
 #   - repository secret  NEON_API_KEY
 #
-# `pull_request_target` also receives close events for PRs with merge
-# conflicts and runs this trusted default-branch workflow. Never check out
-# or execute PR code here. Fork PRs are skipped before the secret is exposed.
+# The `pull_request` event with type `closed` triggers this cleanup.
+# The job skips forks and does not check out or execute PR code.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
 
 permissions: {}
@@ -26,8 +25,19 @@ jobs:
     timeout-minutes: 5
 
     steps:
+      # The delete action interpolates the branch input into Bash.
+      - name: Validate preview branch name
+        shell: bash
+        env:
+          GIT_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if [[ ! "$GIT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+            echo "::error::Preview cleanup requires a branch name containing only letters, digits, dots, underscores, slashes, or hyphens."
+            exit 1
+          fi
+
       - name: Delete branch preview/${{ github.event.pull_request.head.ref }}
-        uses: neondatabase/delete-branch-action@v3
+        uses: neondatabase/delete-branch-action@4468d825d5a88ef4012f1705a82f02ec3072f776 # v3
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
           branch: preview/${{ github.event.pull_request.head.ref }}
