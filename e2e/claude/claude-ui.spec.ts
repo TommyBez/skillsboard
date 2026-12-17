@@ -466,3 +466,77 @@ test("the button waits once, then leaves OTP usable when the request fails", asy
   await page.getByRole("button", { name: "Continue", exact: true }).click()
   await expect(page.getByLabel("One-time code")).toBeVisible()
 })
+
+/** Records every page as Session Replay does: posthog-js's own recorder with its default masking. */
+async function recordReplay(page: Page) {
+  const events: string[] = []
+  await page.exposeFunction("saveReplayEvent", (event: string) => events.push(event))
+  await page.addInitScript({ path: "node_modules/posthog-js/dist/posthog-recorder.js" })
+  await page.addInitScript(() => {
+    const { __PosthogExtensions__, saveReplayEvent } = window as unknown as {
+      __PosthogExtensions__: { rrweb: { record: (options: object) => void } }
+      saveReplayEvent: (event: string) => void
+    }
+    __PosthogExtensions__.rrweb.record({
+      blockClass: "ph-no-capture",
+      maskTextClass: "ph-mask",
+      maskAllInputs: true,
+      emit: (event: unknown) => saveReplayEvent(JSON.stringify(event)),
+    })
+  })
+  return events
+}
+
+test("Session Replay records the sign-in pages without any email", async ({ page }) => {
+  const claims = identity("ui-replay")
+  const inviter = identity("ui-inviter")
+  const inviterId = await createUser(inviter.email)
+  await createUser(claims.email)
+  const organizationId = randomUUID()
+  const invitationId = randomUUID()
+  await pool.query('INSERT INTO "organization" (id, name, slug, "createdAt") VALUES ($1, $2, $1, now())', [
+    organizationId,
+    "Replay team",
+  ])
+  await pool.query(
+    'INSERT INTO "member" (id, "organizationId", "userId", role, "createdAt") VALUES ($1, $2, $3, \'owner\', now())',
+    [randomUUID(), organizationId, inviterId],
+  )
+  await pool.query(
+    'INSERT INTO "invitation" (id, "organizationId", email, role, "expiresAt", "inviterId") VALUES ($1, $2, $3, \'member\', now() + interval \'1 day\', $4)',
+    [invitationId, organizationId, claims.email, inviterId],
+  )
+
+  const replay = await recordReplay(page)
+  /** The page shows the email, and the recording has the words around it but not the email. */
+  const expectPrivate = async (words: string, ...emails: string[]) => {
+    for (const email of emails) await expect(page.getByText(email).filter({ visible: true })).toBeVisible()
+    await expect.poll(() => replay.some((event) => event.includes(words))).toBe(true)
+    for (const email of [claims.email, inviter.email]) {
+      expect(replay.filter((event) => event.includes(email)), words).toEqual([])
+    }
+    replay.length = 0
+  }
+
+  await answerAs(page, claims)
+  const clientId = await openMcpRequest(page)
+  await claudeButton(page).click()
+  await expect(page.getByLabel("Email")).toHaveValue(claims.email)
+  await expirePendingLink(claims.sub)
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expectPrivate("-digit code for", claims.email)
+
+  await page.getByLabel("One-time code").fill("123456")
+  await page.getByRole("button", { name: /^Verify/ }).click()
+  await expectPrivate("You’re signed in as", claims.email)
+
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expectConsent(page, clientId)
+  await expectPrivate("You are signed in as", claims.email)
+
+  await page.goto(`/sign-in?returnTo=${encodeURIComponent(`/invite/${invitationId}`)}`)
+  await expectPrivate("You’re signed in as", claims.email)
+
+  await page.getByRole("button", { name: "Continue to invitation" }).click()
+  await expectPrivate(" to join as ", inviter.email, claims.email)
+})

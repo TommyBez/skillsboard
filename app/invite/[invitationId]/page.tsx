@@ -6,6 +6,7 @@ import { redirect } from "next/navigation"
 
 import { AcceptInvitationForm } from "@/components/accept-invitation-form"
 import { AccessShell } from "@/components/access-shell"
+import { PrivateEmail } from "@/components/private-email"
 import { SignOutButton, SignOutForm } from "@/components/sign-out-form"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -41,7 +42,12 @@ async function InvitationDetails({ params }: InvitationPageProps) {
       <AccessShell
         marker="Team invitation"
         title={`Join ${invitation.organizationName}`}
-        description={`${invitation.inviterEmail} invited ${session.user.email} to join as ${invitation.role}.`}
+        description={
+          <>
+            <PrivateEmail>{invitation.inviterEmail}</PrivateEmail> invited{" "}
+            <PrivateEmail>{session.user.email}</PrivateEmail> to join as {invitation.role}.
+          </>
+        }
         editorialTitle="Find the skills your new teammates already use."
         editorialBody="Join their team library, then open the source, copy a compatible install command, or download the latest skill files as a ZIP."
       >

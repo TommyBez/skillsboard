@@ -4,6 +4,7 @@ import { connection } from "next/server"
 import { Suspense } from "react"
 
 import { AuthForm, type ClaudeEntry } from "@/components/auth-form"
+import { PrivateEmail } from "@/components/private-email"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getDeploymentEnvironment } from "@/lib/auth-environment"
@@ -47,7 +48,7 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
     return (
       <div className="grid gap-5 border-t border-border pt-6">
         <p className="text-sm leading-relaxed text-muted-foreground">
-          You’re signed in as <span className="font-medium text-foreground">{session.user.email}</span>.
+          You’re signed in as <PrivateEmail className="font-medium text-foreground">{session.user.email}</PrivateEmail>.
         </p>
         <Button size="lg" className="h-12 rounded-[16px]" nativeButton={false} render={<Link href={returnTo} />}>
           Continue to invitation

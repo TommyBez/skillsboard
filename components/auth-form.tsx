@@ -18,6 +18,7 @@ import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "@/lib/claude
 import { ClaudeSignInButton } from "@/components/claude-sign-in-button"
 import { TermsNotice } from "@/components/terms-notice"
 import { ButtonPendingContent } from "@/components/button-pending-content"
+import { PrivateEmail } from "@/components/private-email"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -304,7 +305,7 @@ export function AuthForm({
       <div className="flex flex-col gap-5">
         {errorAlert}
         <p className="text-sm leading-relaxed text-muted-foreground">
-          You’re signed in as <span className="font-medium text-foreground">{email}</span>.
+          You’re signed in as <PrivateEmail className="font-medium text-foreground">{email}</PrivateEmail>.
         </p>
         <Button
           size="lg"
@@ -352,12 +353,12 @@ export function AuthForm({
               {acceptAnyOtp ? (
                 <>
                   Development mode: enter any {OTP_LENGTH}-digit code for{" "}
-                  <span className="font-medium text-foreground">{email}</span>. No email is sent.
+                  <PrivateEmail className="font-medium text-foreground">{email}</PrivateEmail>. No email is sent.
                 </>
               ) : (
                 <>
                   Enter the {OTP_LENGTH}-digit code we sent to{" "}
-                  <span className="font-medium text-foreground">{email}</span>.
+                  <PrivateEmail className="font-medium text-foreground">{email}</PrivateEmail>.
                 </>
               )}
             </FieldDescription>
