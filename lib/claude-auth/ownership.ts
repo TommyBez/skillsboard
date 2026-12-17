@@ -17,6 +17,7 @@ const intentSchema = z.object({
   email: z.email(),
   userId: z.string().min(1).optional(),
   page: z.enum(["sign-in", "sign-up"]).optional(),
+  analyticsOptOut: z.boolean().optional(),
 })
 type Intent = z.infer<typeof intentSchema>
 
@@ -71,6 +72,7 @@ export async function readClaudeOtpIntent(id: string) {
 type OtpLinkResult = {
   status: "linked" | "conflict" | "unavailable"
   page?: ClaudeAuthPage
+  analyticsOptOut?: boolean
 }
 
 export function finalizeClaudeOtpIntent(
@@ -82,7 +84,7 @@ export function finalizeClaudeOtpIntent(
       .returning({ value: verification.value })
     if (!row) return { status: "unavailable" }
 
-    const { sub, email, userId: expectedUserId, page } = intentSchema.parse(JSON.parse(row.value))
+    const { sub, email, userId: expectedUserId, page, analyticsOptOut } = intentSchema.parse(JSON.parse(row.value))
     const userId = otpUser.id
     if ((expectedUserId !== undefined && userId !== expectedUserId) ||
         !otpUser.emailVerified || asciiEmail(otpUser.email) !== email) {
@@ -95,7 +97,7 @@ export function finalizeClaudeOtpIntent(
 
     const [existing] = await tx.select({ userId: account.userId })
       .from(account).where(accountSubject(sub)).limit(1)
-    if (existing) return existing.userId === userId ? null : { status: "conflict", page }
+    if (existing) return existing.userId === userId ? null : { status: "conflict", page, analyticsOptOut }
 
     const [created] = await tx.insert(account).values({
       id: claudeAccountId(sub),
@@ -104,10 +106,10 @@ export function finalizeClaudeOtpIntent(
       userId,
       updatedAt: new Date(),
     }).onConflictDoNothing({ target: account.id }).returning({ id: account.id })
-    if (created) return { status: "linked", page }
+    if (created) return { status: "linked", page, analyticsOptOut }
 
     const [winner] = await tx.select({ userId: account.userId })
       .from(account).where(eq(account.id, claudeAccountId(sub))).limit(1)
-    return winner?.userId === userId ? null : { status: "conflict", page }
+    return winner?.userId === userId ? null : { status: "conflict", page, analyticsOptOut }
   })
 }

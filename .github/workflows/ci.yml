@@ -200,7 +200,16 @@ jobs:
         run: pnpm test:mcp
 
       - name: Claude OIDC runtime tests
-        run: pnpm exec playwright test --config playwright.claude.config.ts
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/claude-runtime.log"
+          pnpm exec playwright test --config playwright.claude.config.ts 2>&1 | tee "$log"
+          if grep -Fq -e 'CLAUDE_FIXTURE_LOG_STATE_SENTINEL' \
+            -e 'claude-fixture-log-email@skillsboard.invalid' \
+            -e 'CLAUDE_FIXTURE_TOKEN_BODY_MUST_NOT_BE_LOGGED' "$log"; then
+            echo "Sensitive fixture values were logged by Claude auth"
+            exit 1
+          fi
 
       - name: Upload Playwright artifacts
         if: failure()
