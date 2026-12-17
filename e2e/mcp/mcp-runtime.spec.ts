@@ -10,6 +10,8 @@ import {
 } from "@playwright/test"
 import { Pool } from "pg"
 
+import { codeSent, followSwitchLink, pageSwitches, queryEntries, requestCode } from "../signed-query"
+
 /**
  * MCP runtime suite: what an MCP client actually meets at `/api/mcp`.
  *
@@ -212,6 +214,48 @@ test("OAuth: dynamic client registration for a native loopback client", async ()
     `POST ${new URL(metadata.registration_endpoint).pathname} (native, ${REDIRECT_URI}) → ${registration.status()}`,
     `client_id ${registered.client_id} · public client, no secret`,
   ])
+})
+
+test("OAuth: a signed request survives switching between sign-in and sign-up", async ({ browser }) => {
+  const answers: Record<string, string> = {}
+  for (const [index, [first, ...rest]] of pageSwitches.entries()) {
+    const context = await browser.newContext({
+      baseURL: BASE_URL,
+      // `next start` limits codes by client address, and every case is another person.
+      extraHTTPHeaders: { "x-forwarded-for": `10.1.0.${index + 1}` },
+    })
+    try {
+      const visitor = await context.newPage()
+      const authorize = new URL(state.authorizationServer!.authorization_endpoint)
+      authorize.search = new URLSearchParams({
+        response_type: "code",
+        client_id: state.clientId!,
+        redirect_uri: REDIRECT_URI,
+        scope: SCOPES,
+        state: "signed-query",
+        code_challenge: createHash("sha256").update("v".repeat(64)).digest("base64url"),
+        code_challenge_method: "S256",
+        error: "extension-value",
+      }).toString()
+      await visitor.goto(authorize.toString())
+      await expect(visitor).toHaveURL(/\/sign-in\?.*sig=/)
+      const signed = visitor.url()
+      expect(new URL(signed).searchParams.getAll("ba_param")).toContain("error")
+
+      if (first !== "sign-in") await visitor.goto(`/${first}${new URL(signed).search}`)
+      for (const next of rest) await followSwitchLink(visitor, next)
+      const path = [first, ...rest].join(" → ")
+      answers[path] = await requestCode(visitor, `switch-${index}-${TEST_EMAIL}`)
+      expect.soft(queryEntries(visitor.url()), path).toEqual(queryEntries(signed))
+    } finally {
+      await context.close()
+    }
+  }
+  expect(answers).toEqual({
+    "sign-in → sign-up": codeSent,
+    "sign-in → sign-up → sign-in": codeSent,
+    "sign-up → sign-in": codeSent,
+  })
 })
 
 test("OAuth: sign in, authorize and consent in the browser", async () => {
@@ -569,12 +613,12 @@ class Narrator {
   }
 
   async render(final = false) {
-    const escape = (value: string) =>
+    const escapeHtml = (value: string) =>
       value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     const items = this.steps
       .map(
-        (step, index) => `<section><h2><span>PASS</span>${index + 1}. ${escape(step.title)}</h2>${step.lines
-          .map((line) => `<code>${escape(line)}</code>`)
+        (step, index) => `<section><h2><span>PASS</span>${index + 1}. ${escapeHtml(step.title)}</h2>${step.lines
+          .map((line) => `<code>${escapeHtml(line)}</code>`)
           .join("")}</section>`,
       )
       .join("")
@@ -586,7 +630,7 @@ class Narrator {
       h2 span{font:600 11px ui-monospace,monospace;background:#14532d;color:#86efac;padding:2px 6px;border-radius:5px}
       code{display:block;font:12px/1.5 ui-monospace,monospace;color:#a1a1aa;white-space:pre-wrap;word-break:break-all}
     </style><h1>Skills Board · MCP runtime check</h1>
-    <p>${escape(BASE_URL)} · mcp-handler 2 · run ${RUN_ID}${final ? " · all steps passed" : ""}</p>${items}`)
+    <p>${escapeHtml(BASE_URL)} · mcp-handler 2 · run ${RUN_ID}${final ? " · all steps passed" : ""}</p>${items}`)
     await this.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
     await this.page.waitForTimeout(STEP_PAUSE_MS)
   }

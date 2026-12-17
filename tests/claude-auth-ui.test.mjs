@@ -46,9 +46,20 @@ test("a failed link after the code never says the sign-in failed", () => {
   assert.equal(claudeOtpLinkErrorMessage(null), null)
 })
 
-test("a Claude error never joins the MCP request it returned to", () => {
-  const request = { client_id: "client", response_type: "code", state: "s", sig: "a+b/c=", ba_param: ["client_id", "state"] }
-  const failed = { ...request, error: "access_denied" }
+test("a Claude error never joins the MCP request it returned to, which keeps every parameter it signed", () => {
+  const request = {
+    client_id: "client",
+    response_type: "code",
+    state: "s",
+    error: "access_denied",
+    sig: "a+b/c=",
+    ba_param: ["client_id", "error", "state"],
+  }
+  const failed = { ...request, claude_error: "provider_error" }
+  assert.deepEqual(
+    [...new URLSearchParams(getOAuthQueryString(failed))],
+    Object.entries(request).flatMap(([key, value]) => [value].flat().map((item) => [key, item])),
+  )
   assert.equal(getOAuthQueryString(failed), getOAuthQueryString(request))
   assert.equal(getOAuthAuthorizeContinuePath(failed), getOAuthAuthorizeContinuePath(request))
 })

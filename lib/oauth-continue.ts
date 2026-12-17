@@ -5,7 +5,7 @@ function buildOAuthQuery(
 ): URLSearchParams | null {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    // Ours, not the MCP client's.
+    // Ours. Anything else may be covered by the signature on the MCP client's request.
     if (key === "returnTo" || key === CLAUDE_ERROR_PARAM) continue
     if (value === undefined) continue
     for (const item of [value].flat()) query.append(key, item)

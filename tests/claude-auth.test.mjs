@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { claudeErrorDestination, isClaudeAuthError } from "../lib/claude-auth/contract.ts"
+import { claudeErrorDestination, isClaudeAuthError, takeFrameworkError } from "../lib/claude-auth/contract.ts"
 import {
   asciiEmail,
   claudeLinkDecision,
@@ -68,12 +68,23 @@ test("callback errors use the UI contract and preserve the original destination"
     assert.equal(mapClaudeCallbackError(input), result)
     assert.equal(isClaudeAuthError(result), true)
   }
-  const page = "/sign-up?returnTo=%2Finvite%2F123&state=state&client_id=client&error=old#error"
-  const destination = new URL(claudeErrorDestination(page, "https://skillsboard.example/api/auth", "access_denied"))
+  const baseURL = "https://skillsboard.example/api/auth"
+  const page = "/sign-up?returnTo=%2Finvite%2F123&state=state&client_id=client&error=signed&error_description=signed&claude_error=old#error"
+  const destination = new URL(claudeErrorDestination(page, baseURL, "access_denied"))
   assert.equal(destination.pathname, "/sign-up")
   assert.equal(destination.searchParams.get("returnTo"), "/invite/123")
   assert.equal(destination.searchParams.get("state"), "state")
   assert.equal(destination.searchParams.get("client_id"), "client")
-  assert.deepEqual(destination.searchParams.getAll("error"), ["access_denied"])
+  assert.deepEqual(destination.searchParams.getAll("claude_error"), ["access_denied"])
+  assert.deepEqual(destination.searchParams.getAll("error"), ["signed"])
+  assert.equal(destination.searchParams.get("error_description"), "signed")
   assert.equal(destination.hash, "#error")
+  assert.equal(
+    claudeErrorDestination(`${baseURL}/error`, baseURL, "invalid_callback"),
+    `${baseURL}/error?error=invalid_callback`,
+  )
+  assert.deepEqual(takeFrameworkError("/sign-in?error=signed&error=state_mismatch", baseURL), {
+    code: "state_mismatch",
+    page: "https://skillsboard.example/sign-in?error=signed",
+  })
 })

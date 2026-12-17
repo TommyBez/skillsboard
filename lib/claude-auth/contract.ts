@@ -1,5 +1,6 @@
 export const CLAUDE_PROVIDER_ID = "claude"
-export const CLAUDE_ERROR_PARAM = "error"
+/** Not `error`: an MCP client can send one, and Better Auth signs it with the rest of its request. */
+export const CLAUDE_ERROR_PARAM = "claude_error"
 export const CLAUDE_OTP_LINK_ERROR_HEADER = "x-claude-link-error"
 
 /** The UI tracks the button click. The callback tracks Claude auth outcomes. */
@@ -32,13 +33,30 @@ export function isClaudeAuthError(value: unknown): value is ClaudeAuthError {
   return CLAUDE_AUTH_ERRORS.some((error) => error === value)
 }
 
+export function claudeAuthPage(url: string | undefined, baseURL: string): ClaudeAuthPage | undefined {
+  if (!url) return
+  const path = new URL(url, baseURL).pathname
+  if (path === "/sign-in") return "sign-in"
+  if (path === "/sign-up") return "sign-up"
+}
+
+/** Our pages keep their query as it was. Any other page gets Better Auth's `error`. */
 export function claudeErrorDestination(
   destination: string,
   baseURL: string,
   error: ClaudeAuthError,
 ) {
   const url = new URL(destination, baseURL)
-  url.searchParams.set(CLAUDE_ERROR_PARAM, error)
-  url.searchParams.delete("error_description")
+  url.searchParams.set(claudeAuthPage(destination, baseURL) ? CLAUDE_ERROR_PARAM : "error", error)
   return url.href
+}
+
+/** Better Auth appends its `error` last, so one before it belongs to the page. */
+export function takeFrameworkError(location: string, baseURL: string) {
+  const url = new URL(location, baseURL)
+  const errors = url.searchParams.getAll("error")
+  const code = errors.pop() ?? null
+  url.searchParams.delete("error")
+  for (const error of errors) url.searchParams.append("error", error)
+  return { code, page: url.href }
 }

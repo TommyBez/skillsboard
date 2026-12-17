@@ -2,8 +2,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type Locator, type Page } from "@playwright/test"
 import { Pool } from "pg"
 
-import { CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { CLAUDE_ERROR_PARAM, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
 import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "../../lib/claude-auth/messages"
+import { codeSent, followSwitchLink, pageSwitches, queryEntries, requestCode } from "../signed-query"
 
 /**
  * The browser half of Claude sign-in: click, fixture provider, return. The
@@ -107,7 +108,7 @@ async function connectToSomeoneElse(sub: string) {
 }
 
 /** Registers an MCP client and opens its authorization request, which lands on /sign-in. */
-async function openMcpRequest(page: Page) {
+async function openMcpRequest(page: Page, extension: Record<string, string> = {}) {
   const redirectUri = "http://127.0.0.1:8977/callback"
   const registration = await page.request.post("/api/auth/oauth2/register", {
     data: {
@@ -130,6 +131,7 @@ async function openMcpRequest(page: Page) {
     state: "mcp-state",
     code_challenge: createHash("sha256").update("v".repeat(64)).digest("base64url"),
     code_challenge_method: "S256",
+    ...extension,
   })
   await page.goto(`/api/auth/oauth2/authorize?${query}`)
   await expect(page).toHaveURL(/\/sign-in\?.*sig=/)
@@ -141,7 +143,7 @@ async function expectConsent(page: Page, clientId: string) {
   const query = new URL(page.url()).searchParams
   expect(query.get("client_id")).toBe(clientId)
   expect(query.get("state")).toBe("mcp-state")
-  expect(query.has("error")).toBe(false)
+  expect(query.has(CLAUDE_ERROR_PARAM)).toBe(false)
   await expect(page.getByText("Claude UI MCP client")).toBeVisible()
 }
 
@@ -225,12 +227,12 @@ test("/sign-in keeps returnTo through a failure and the retry", async ({ page })
   await answerAs(page, claims, "access_denied")
   await claudeButton(page).click()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
-  expect(pathOf(page)).toBe(`${signIn}&error=access_denied`)
+  expect(pathOf(page)).toBe(`${signIn}&claude_error=access_denied`)
 
   await answerAs(page, claims, "token_error")
   await claudeButton(page).click()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.provider_error)
-  expect(pathOf(page)).toBe(`${signIn}&error=provider_error`)
+  expect(pathOf(page)).toBe(`${signIn}&claude_error=provider_error`)
 
   await answerAs(page, claims)
   await claudeButton(page).click()
@@ -270,6 +272,46 @@ test("an MCP request survives a failure and reaches consent", async ({ page }) =
   await answerAs(page, claims)
   await claudeButton(page).click()
   await expectConsent(page, clientId)
+})
+
+for (const [first, ...rest] of pageSwitches) {
+  test(`a signed error parameter survives ${[first, ...rest].join(" → ")}`, async ({ page }) => {
+    await openMcpRequest(page, { error: "extension-value" })
+    const signed = page.url()
+    if (first !== "sign-in") await page.goto(`/${first}${new URL(signed).search}`)
+    for (const next of rest) await followSwitchLink(page, next)
+    expect(await requestCode(page, identity("ui-signed").email)).toBe(codeSent)
+    expect(queryEntries(page.url())).toEqual(queryEntries(signed))
+  })
+}
+
+test("the client's signed error and Claude's own never stand in for each other", async ({ page }) => {
+  const claims = verifiedIdentity("ui-signed-failure")
+  // Also one of Claude's codes, so only the parameter's name can tell them apart.
+  const clientId = await openMcpRequest(page, { error: "provider_error" })
+  const signed = page.url()
+  await expect(claudeButton(page)).toBeEnabled()
+  await expect(errorAlert(page)).toHaveCount(0)
+
+  await answerAs(page, claims, "access_denied")
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
+  expect(new URL(page.url()).searchParams.getAll("error")).toEqual(["provider_error"])
+
+  // Claude's code stays on the page it was for; the client's request moves on whole.
+  await followSwitchLink(page, "sign-up")
+  await expect(errorAlert(page)).toHaveCount(0)
+  expect(queryEntries(page.url())).toEqual(queryEntries(signed))
+  expect(await requestCode(page, claims.email)).toBe(codeSent)
+
+  await page.reload()
+  await answerAs(page, claims)
+  await claudeButton(page).click()
+  await expect(page).toHaveURL(/\/consent\?/)
+  const consent = new URL(page.url()).searchParams
+  expect(consent.get("client_id")).toBe(clientId)
+  expect(consent.getAll("error")).toEqual(["provider_error"])
+  expect(consent.has(CLAUDE_ERROR_PARAM)).toBe(false)
 })
 
 for (const destination of ["returnTo", "invitation", "MCP"] as const) {
@@ -436,9 +478,9 @@ for (const method of ["Claude", "OTP"] as const) {
 }
 
 test("an already connected Claude account is named on the page", async ({ page }) => {
-  await page.goto("/sign-in?error=already_linked_other_user")
+  await page.goto("/sign-in?claude_error=already_linked_other_user")
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.already_linked_other_user)
-  await page.goto("/sign-in?error=%3Cb%3Eunknown")
+  await page.goto("/sign-in?claude_error=%3Cb%3Eunknown")
   await expect(claudeButton(page)).toBeVisible()
   await expect(errorAlert(page)).toHaveCount(0)
 })
