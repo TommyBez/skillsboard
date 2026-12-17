@@ -8,6 +8,7 @@ const redirectUri = `${appOrigin}/api/auth/callback/claude`
 const clientId = "skillsboard-claude-fixture"
 const clientSecret = "fixture-only"
 const codes = new Map()
+const analyticsEvents = []
 let stallNextJwks = false
 let stalledJwksRequests = 0
 let stalledTokenRequests = 0
@@ -34,6 +35,23 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url, issuer)
   if (url.pathname === "/health") {
     return json(response, 200, { stalledJwksRequests, stalledTokenRequests })
+  }
+  if (url.pathname === "/analytics/events" && request.method === "GET") {
+    return json(response, 200, analyticsEvents)
+  }
+  if (url.pathname === "/batch/" && request.method === "POST") {
+    let input = ""
+    for await (const chunk of request) input += chunk
+    try {
+      const { api_key, batch } = JSON.parse(input)
+      if (api_key !== "phc_claude_fixture" || !Array.isArray(batch)) {
+        return json(response, 400, { error: "invalid_analytics_batch" })
+      }
+      for (const { event, distinct_id } of batch) analyticsEvents.push({ event, distinct_id })
+      return json(response, 200, { status: 1 })
+    } catch {
+      return json(response, 400, { error: "invalid_analytics_batch" })
+    }
   }
   if (url.pathname === "/jwks") {
     if (stallNextJwks) {

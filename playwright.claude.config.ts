@@ -21,6 +21,7 @@ export default defineConfig({
       env: {
         ...env,
         VERCEL_ENV: "development",
+        POSTHOG_TEST_SINK_PORT: fixturePort,
         CLAUDE_SIGN_IN_ENABLED: "true",
         CLAUDE_OIDC_CLIENT_ID: "skillsboard-claude-fixture",
         CLAUDE_OIDC_CLIENT_SECRET: "fixture-only",

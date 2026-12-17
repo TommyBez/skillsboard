@@ -19,7 +19,7 @@ pnpm dev
 
 The OAuth flow uses `POST /api/auth/sign-in/social` with `provider: "claude"`. Use `callbackURL`, `newUserCallbackURL`, and `errorCallbackURL` to carry the app's return paths. The fixture signs in as `claude@skillsboard.invalid` by default. To exercise another profile or an error, pass a JSON-encoded `loginHint`, for example `{"claims":{"sub":"fallback","email":"existing@skillsboard.invalid"}}` to require OTP for a new or existing email. Use the same email for OTP to complete the link. Local development accepts any six-digit OTP after the send step.
 
-The CI suite exercises stalled JWKS and token requests. It starts both services against the MCP runtime job's disposable PostgreSQL 17 database. To run it locally after a build, set the database URL, a throwaway Better Auth secret and `BETTER_AUTH_URL=http://localhost:3100`, then run `pnpm exec playwright test --config playwright.claude.config.ts`.
+The CI suite exercises stalled JWKS and token requests. The privacy test points the server PostHog SDK at the loopback fixture and checks that its positive controls arrive without any DNT or GPC events in between. It starts both services against the MCP runtime job's disposable PostgreSQL 17 database. To run it locally after a build, set the database URL, a throwaway Better Auth secret and `BETTER_AUTH_URL=http://localhost:3100`, then run `pnpm exec playwright test --config playwright.claude.config.ts`.
 
 ## UI contract
 
