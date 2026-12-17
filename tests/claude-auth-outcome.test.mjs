@@ -50,7 +50,7 @@ test("Claude error diagnostics expose names and Postgres codes only", () => {
 test("malformed Claude token responses cannot disclose their body or original error", async (t) => {
   const marker = "CLAUDE_FIXTURE_TOKEN_BODY_MUST_NOT_BE_LOGGED"
   const logger = t.mock.method(console, "error", () => undefined)
-  await runWithEndpointContext({ context: { logger: createLogger(authLogger) } }, async () => {
+  async function rejectMalformedResponses() {
     for (const body of [marker, JSON.stringify([marker])]) {
       await assert.rejects(readClaudeTokenResponse(new Response(body)), (error) => {
         assert.equal(error.message, "Invalid Claude token response")
@@ -58,10 +58,18 @@ test("malformed Claude token responses cannot disclose their body or original er
         return true
       })
     }
-  })
-  assert.deepEqual(logger.mock.calls.map(({ arguments: args }) => args), [
-    ["[Better Auth] Diagnostic", { name: "SyntaxError" }],
-    ["[Better Auth] Diagnostic", { name: "ZodError" }],
+  }
+
+  await rejectMalformedResponses()
+  await runWithEndpointContext({ context: { logger: createLogger(authLogger) } }, rejectMalformedResponses)
+  const calls = logger.mock.calls.map(({ arguments: args }) => args)
+  assert.equal(calls.length, 4)
+  assert.doesNotMatch(JSON.stringify(calls), new RegExp(marker))
+  assert.match(String(calls[0][0]), /Claude token response JSON is invalid$/)
+  assert.match(String(calls[1][0]), /Claude token response shape is invalid$/)
+  assert.deepEqual(calls.slice(2), [
+    ["[Better Auth] Claude token response JSON is invalid"],
+    ["[Better Auth] Claude token response shape is invalid"],
   ])
 })
 
@@ -85,6 +93,22 @@ test("the native auth logger drops messages, state, email, token and error detai
   assert.deepEqual(sink.mock.calls.map(({ arguments: args }) => args), [
     ["[Better Auth] Diagnostic", { name: "BetterAuthError" }],
     ["[Better Auth] Diagnostic", { name: "error", code: "23505" }],
+  ])
+})
+
+test("the native auth logger preserves exact safe messages as fixed categories", (t) => {
+  const warnings = t.mock.method(console, "warn", () => undefined)
+  const errors = t.mock.method(console, "error", () => undefined)
+  const logger = createLogger(authLogger)
+  logger.warn("[better-auth] Warning: your BETTER_AUTH_SECRET appears low-entropy. Use a randomly generated secret for production.")
+  logger.error("Unable to resolve the Claude profile", new Error("sensitive subject"))
+  logger.error("Unable to resolve the Claude profile: sensitive subject")
+  assert.deepEqual(warnings.mock.calls.map(({ arguments: args }) => args), [
+    ["[Better Auth] Auth secret has low entropy"],
+  ])
+  assert.deepEqual(errors.mock.calls.map(({ arguments: args }) => args), [
+    ["[Better Auth] Claude profile lookup failed", { name: "Error" }],
+    ["[Better Auth] Diagnostic"],
   ])
 })
 

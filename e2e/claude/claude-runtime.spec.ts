@@ -545,39 +545,67 @@ test("omitting the error callback falls back to sign-in", async ({ request }) =>
   expect((await callback(request, redirect)).href).toBe(`${origin}/sign-in?error=provider_error`)
 })
 
-for (const [phase, signal] of [["start", "DNT"], ["callback", "Sec-GPC"]] as const) {
-  test(`Claude authentication still succeeds with ${signal} on ${phase}`, async ({ request }) => {
-    const claims = { ...identity("privacy-signal"), email_verified: true as const }
-    const headers = { [signal]: "1" }
-    const redirect = await start(request, claims, undefined, undefined, phase === "start" ? headers : undefined)
-    const result = await callback(request, redirect, undefined, phase === "callback" ? headers : undefined)
-    expect(result.href).toBe(origin + newUserPath)
-    expect(await currentUser(request)).toMatchObject({ email: claims.email })
-  })
+test("DNT and GPC suppress server events while the local sink receives control events", async ({ request, playwright }) => {
+  async function sinkEvents(): Promise<Array<{ event: string; distinct_id: string }>> {
+    const response = await request.get(`${fixture}/analytics/events`)
+    expect(response.status()).toBe(200)
+    return response.json()
+  }
 
-  test(`Claude denial still redirects with ${signal} on ${phase}`, async ({ request }) => {
-    const headers = { [signal]: "1" }
-    const redirect = await start(request, identity("privacy-denied"), "access_denied", undefined,
-      phase === "start" ? headers : undefined)
-    expectError(await callback(request, redirect, undefined, phase === "callback" ? headers : undefined), "access_denied")
-    expect(await currentUser(request)).toBeNull()
-  })
-}
+  async function completeControlSignUp(prefix: string) {
+    const browser = await playwright.request.newContext({ baseURL: origin })
+    try {
+      const claims = { ...identity(prefix), email_verified: true as const }
+      expect((await callback(browser, await start(browser, claims))).href).toBe(origin + newUserPath)
+      const sessionUser = await currentUser(browser)
+      expect(sessionUser).toMatchObject({ email: claims.email })
+      const event = { event: "user_signed_up", distinct_id: sessionUser.id as string }
+      await expect.poll(sinkEvents).toContainEqual(event)
+      return event
+    } finally {
+      await browser.dispose()
+    }
+  }
 
-test("a privacy signal survives the transition from Claude to fallback OTP", async ({ request }) => {
+  const firstControl = await completeControlSignUp("analytics-control-first")
+  const baseline = (await sinkEvents()).findIndex(
+    (event) => event.event === firstControl.event && event.distinct_id === firstControl.distinct_id,
+  ) + 1
+
+  for (const [phase, signal] of [["start", "DNT"], ["callback", "Sec-GPC"]] as const) {
+    const browser = await playwright.request.newContext({ baseURL: origin })
+    try {
+      const claims = { ...identity("privacy-signal"), email_verified: true as const }
+      const headers = { [signal]: "1" }
+      const startHeaders = phase === "start" ? headers : undefined
+      const callbackHeaders = phase === "callback" ? headers : undefined
+      const redirect = await start(browser, claims, undefined, undefined, startHeaders)
+      expect((await callback(browser, redirect, undefined, callbackHeaders)).href).toBe(origin + newUserPath)
+      expect(await currentUser(browser)).toMatchObject({ email: claims.email })
+
+      const denied = await start(browser, identity("privacy-denied"), "access_denied", undefined, startHeaders)
+      expectError(await callback(browser, denied, undefined, callbackHeaders), "access_denied")
+      expect(await currentUser(browser)).toMatchObject({ email: claims.email })
+    } finally {
+      await browser.dispose()
+    }
+  }
+
   const claims = identity("privacy-otp")
   const redirect = await start(request, claims, undefined, undefined, { "Sec-GPC": "1" })
   expectError(await callback(request, redirect), "account_not_linked")
-
   const { cookies } = await request.storageState()
   const intent = cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
   if (!intent) throw new Error("Missing signed Claude intent cookie")
   const id = decodeURIComponent(intent.value.split(".")[0])
   const { rows } = await pool.query<{ value: string }>('SELECT value FROM "verification" WHERE id = $1', [id])
   expect(JSON.parse(rows[0].value)).toMatchObject({ analyticsOptOut: true })
-
   const { userId } = await otp(request, claims.email)
   expect(await ownerIds(claims.sub)).toEqual([userId])
+
+  // The next event sent through the same SDK queue is the delivery barrier.
+  const finalControl = await completeControlSignUp("analytics-control-final")
+  expect((await sinkEvents()).slice(baseline)).toEqual([finalControl])
 })
 
 test("a duplicate email during user creation stays a recoverable provider failure", async ({ request }) => {

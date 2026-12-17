@@ -25,6 +25,7 @@ export function withClaudeCallbackErrorRedirect(
     try {
       const response = await handle(request)
       if (response.status < 500) return response
+      console.error("[Better Auth] Claude callback returned an HTTP error", response.status)
     } catch (error) {
       if (isAPIError(error) && error.statusCode < 500) throw error
       authLogger.log("error", "Claude OAuth callback failed", error)
