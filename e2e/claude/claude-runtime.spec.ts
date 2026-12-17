@@ -573,21 +573,26 @@ test("DNT and GPC suppress server events while the local sink receives control e
   ) + 1
 
   for (const [phase, signal] of [["start", "DNT"], ["callback", "Sec-GPC"]] as const) {
+    const headers = { [signal]: "1" }
+    const startHeaders = phase === "start" ? headers : undefined
+    const callbackHeaders = phase === "callback" ? headers : undefined
     const browser = await playwright.request.newContext({ baseURL: origin })
     try {
       const claims = { ...identity("privacy-signal"), email_verified: true as const }
-      const headers = { [signal]: "1" }
-      const startHeaders = phase === "start" ? headers : undefined
-      const callbackHeaders = phase === "callback" ? headers : undefined
       const redirect = await start(browser, claims, undefined, undefined, startHeaders)
       expect((await callback(browser, redirect, undefined, callbackHeaders)).href).toBe(origin + newUserPath)
       expect(await currentUser(browser)).toMatchObject({ email: claims.email })
-
-      const denied = await start(browser, identity("privacy-denied"), "access_denied", undefined, startHeaders)
-      expectError(await callback(browser, denied, undefined, callbackHeaders), "access_denied")
-      expect(await currentUser(browser)).toMatchObject({ email: claims.email })
     } finally {
       await browser.dispose()
+    }
+
+    const anonymous = await playwright.request.newContext({ baseURL: origin })
+    try {
+      const denied = await start(anonymous, identity("privacy-denied"), "access_denied", undefined, startHeaders)
+      expectError(await callback(anonymous, denied, undefined, callbackHeaders), "access_denied")
+      expect(await currentUser(anonymous)).toBeNull()
+    } finally {
+      await anonymous.dispose()
     }
   }
 
