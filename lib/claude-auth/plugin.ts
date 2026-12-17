@@ -1,3 +1,4 @@
+import { logger } from "@better-auth/core/env"
 import type { BetterAuthOptions, BetterAuthPlugin } from "better-auth"
 import {
   addOAuthServerContext,
@@ -36,7 +37,8 @@ import {
   mapClaudeCallbackError,
 } from "@/lib/claude-auth/policy"
 import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
-import { claudeErrorDiagnostics, readClaudeTokenResponse } from "@/lib/claude-auth/errors"
+import { readClaudeTokenResponse } from "@/lib/claude-auth/errors"
+import { suppressClaudeAnalytics } from "@/lib/claude-auth/privacy"
 import { claudeSuccessEvent } from "@/lib/claude-auth/outcome"
 import { safeReturnTo } from "@/lib/safe-return-to"
 import { capturePostHogEvent } from "@/lib/posthog-server"
@@ -131,7 +133,7 @@ const genericClaude = genericOAuth({
           name: profile.name || profileEmail.split("@")[0],
         }
       } catch (error) {
-        console.error("Unable to resolve the Claude profile", claudeErrorDiagnostics(error))
+        logger.error("Unable to resolve the Claude profile", error)
         throw new Error("Unable to resolve the Claude profile")
       }
     },
@@ -253,8 +255,19 @@ export const claudeAuthPlugin = {
           throw new APIError("NOT_FOUND", { code: "PROVIDER_NOT_FOUND" })
         }
         if (ctx.body.idToken) throw new APIError("BAD_REQUEST", { code: "CLAUDE_CODE_FLOW_REQUIRED" })
-        await addOAuthServerContext({ provider: CLAUDE_PROVIDER_ID })
-        return { context: { body: { ...ctx.body, scopes: [] } } }
+        await addOAuthServerContext({
+          provider: CLAUDE_PROVIDER_ID,
+          claudeAnalyticsOptOut: suppressClaudeAnalytics(ctx.headers),
+        })
+        return {
+          context: {
+            body: {
+              ...ctx.body,
+              scopes: [],
+              errorCallbackURL: ctx.body.errorCallbackURL || CLAUDE_PROVIDER_ERROR_FALLBACK,
+            },
+          },
+        }
       }),
     }, {
       matcher: isClaudeCallback,
@@ -276,9 +289,12 @@ export const claudeAuthPlugin = {
         const flow = claudeState && flowByState.get(claudeState)
         const location = responseHeaders?.get("location")
         const page = claudeAuthPage(claudeState?.errorURL, baseURL)
+        const analyticsOptOut = !claudeState ||
+          suppressClaudeAnalytics(ctx.headers, claudeState.serverContext?.claudeAnalyticsOptOut)
         if (claudeState && newSession) {
           if (!flow) return
           flowByState.delete(claudeState)
+          if (analyticsOptOut) return
           const startingPage = claudeState.errorURL ? new URL(claudeState.errorURL, baseURL) : null
           const destination = new URL(claudeState.newUserURL ?? claudeState.callbackURL, baseURL)
           const returnTo = safeReturnTo(startingPage?.searchParams.get("returnTo") ?? destination.pathname)
@@ -313,7 +329,7 @@ export const claudeAuthPlugin = {
           } else if (flow && decision?.kind === "otp_required") {
             const cookie = intentCookie(ctx)
             const id = await createClaudeOtpIntent({
-              sub: flow.sub, email: decision.email, userId: decision.userId, page,
+              sub: flow.sub, email: decision.email, userId: decision.userId, page, analyticsOptOut,
             })
             await ctx.setSignedCookie(cookie.name, id, ctx.context.secret, cookie.attributes)
             reason = "account_not_linked"
@@ -321,7 +337,7 @@ export const claudeAuthPlugin = {
             reason = "provider_error"
           }
         } catch (error) {
-          ctx.context.logger.error("Unable to complete Claude callback", claudeErrorDiagnostics(error))
+          ctx.context.logger.error("Unable to complete Claude callback", error)
           reason = "provider_error"
         }
         const fallback = reason === "provider_error" ? CLAUDE_PROVIDER_ERROR_FALLBACK : `${baseURL}/error`
@@ -329,7 +345,9 @@ export const claudeAuthPlugin = {
         const safeDestination = ctx.context.isTrustedOrigin(destination, { allowRelativePaths: true })
           ? destination
           : fallback
-        captureClaudeFailure(reason, page ?? claudeAuthPage(safeDestination, baseURL), ctx.getCookie)
+        if (!analyticsOptOut) {
+          captureClaudeFailure(reason, page ?? claudeAuthPage(safeDestination, baseURL), ctx.getCookie)
+        }
         throw ctx.redirect(claudeErrorDestination(safeDestination, baseURL, reason))
       }),
     }, {
@@ -344,7 +362,7 @@ export const claudeAuthPlugin = {
         try {
           const result = await finalizeClaudeOtpIntent(id, otpUser)
           ctx.setCookie(cookie.name, "", { ...cookie.attributes, maxAge: 0 })
-          if (result?.status === "linked") {
+          if (result?.status === "linked" && !suppressClaudeAnalytics(ctx.headers, result.analyticsOptOut)) {
             capturePostHogEvent({
               event: "claude_account_linked",
               distinctId: otpUser.id,
@@ -352,13 +370,15 @@ export const claudeAuthPlugin = {
             })
           } else if (result?.status === "conflict") {
             ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "already_linked_other_user")
-            captureClaudeFailure("already_linked_other_user", result.page, ctx.getCookie)
+            if (!suppressClaudeAnalytics(ctx.headers, result.analyticsOptOut)) {
+              captureClaudeFailure("already_linked_other_user", result.page, ctx.getCookie)
+            }
           } else if (result?.status === "unavailable") {
             ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "intent_unavailable")
           }
         } catch (error) {
           ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "provider_error")
-          ctx.context.logger.error("Unable to finalize Claude account after OTP", claudeErrorDiagnostics(error))
+          ctx.context.logger.error("Unable to finalize Claude account after OTP", error)
         }
       }),
     }],

@@ -32,8 +32,10 @@ function clientHeaders(browser: APIRequestContext) {
   return { origin, "x-forwarded-for": ip }
 }
 
-function post(browser: APIRequestContext, path: string, data: object) {
-  return browser.post(`/api/auth/${path}`, { data, headers: clientHeaders(browser), maxRedirects: 0 })
+function post(browser: APIRequestContext, path: string, data: object, headers?: Record<string, string>) {
+  return browser.post(`/api/auth/${path}`, {
+    data, headers: { ...clientHeaders(browser), ...headers }, maxRedirects: 0,
+  })
 }
 
 async function start(
@@ -41,6 +43,7 @@ async function start(
   claims: { sub: string; email: string | null; email_verified?: true | null; name?: string | null },
   mode?: string,
   options?: { callbackURL?: string; errorCallbackURL?: string; oauth_query?: string },
+  headers?: Record<string, string>,
 ) {
   const response = await post(browser, "sign-in/social", {
     provider: CLAUDE_PROVIDER_ID,
@@ -51,7 +54,7 @@ async function start(
     scopes: ["offline_access", "extra"],
     loginHint: JSON.stringify({ claims, mode }),
     ...options,
-  })
+  }, headers)
   expect(response.status()).toBe(200)
   const { url } = await response.json()
   expect(new URL(url).searchParams.get("scope")).toBe("openid email profile")
@@ -60,8 +63,10 @@ async function start(
   return authorized.headers().location
 }
 
-async function callback(browser: APIRequestContext, url: string, timeout?: number) {
-  const response = await browser.get(url, { maxRedirects: 0, headers: clientHeaders(browser), timeout })
+async function callback(browser: APIRequestContext, url: string, timeout?: number, headers?: Record<string, string>) {
+  const response = await browser.get(url, {
+    maxRedirects: 0, headers: { ...clientHeaders(browser), ...headers }, timeout,
+  })
   expect(response.status()).toBe(302)
   return new URL(response.headers().location, origin)
 }
@@ -534,9 +539,85 @@ for (const [mode, reason] of [
   })
 }
 
+test("omitting the error callback falls back to sign-in", async ({ request }) => {
+  const claims = { ...identity("default-error-page"), email_verified: true as const }
+  const redirect = await start(request, claims, "token_error", { errorCallbackURL: undefined })
+  expect((await callback(request, redirect)).href).toBe(`${origin}/sign-in?error=provider_error`)
+})
+
+for (const [phase, signal] of [["start", "DNT"], ["callback", "Sec-GPC"]] as const) {
+  test(`Claude authentication still succeeds with ${signal} on ${phase}`, async ({ request }) => {
+    const claims = { ...identity("privacy-signal"), email_verified: true as const }
+    const headers = { [signal]: "1" }
+    const redirect = await start(request, claims, undefined, undefined, phase === "start" ? headers : undefined)
+    const result = await callback(request, redirect, undefined, phase === "callback" ? headers : undefined)
+    expect(result.href).toBe(origin + newUserPath)
+    expect(await currentUser(request)).toMatchObject({ email: claims.email })
+  })
+
+  test(`Claude denial still redirects with ${signal} on ${phase}`, async ({ request }) => {
+    const headers = { [signal]: "1" }
+    const redirect = await start(request, identity("privacy-denied"), "access_denied", undefined,
+      phase === "start" ? headers : undefined)
+    expectError(await callback(request, redirect, undefined, phase === "callback" ? headers : undefined), "access_denied")
+    expect(await currentUser(request)).toBeNull()
+  })
+}
+
+test("a privacy signal survives the transition from Claude to fallback OTP", async ({ request }) => {
+  const claims = identity("privacy-otp")
+  const redirect = await start(request, claims, undefined, undefined, { "Sec-GPC": "1" })
+  expectError(await callback(request, redirect), "account_not_linked")
+
+  const { cookies } = await request.storageState()
+  const intent = cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
+  if (!intent) throw new Error("Missing signed Claude intent cookie")
+  const id = decodeURIComponent(intent.value.split(".")[0])
+  const { rows } = await pool.query<{ value: string }>('SELECT value FROM "verification" WHERE id = $1', [id])
+  expect(JSON.parse(rows[0].value)).toMatchObject({ analyticsOptOut: true })
+
+  const { userId } = await otp(request, claims.email)
+  expect(await ownerIds(claims.sub)).toEqual([userId])
+})
+
+test("a duplicate email during user creation stays a recoverable provider failure", async ({ request }) => {
+  const claims = {
+    ...identity("duplicate-email"),
+    email: "claude-fixture-log-email@skillsboard.invalid",
+    email_verified: true as const,
+  }
+  await pool.query('DELETE FROM "user" WHERE email = $1', [claims.email])
+  const redirect = await start(request, claims)
+  const locker = await pool.connect()
+  await locker.query("BEGIN")
+  let pending: ReturnType<typeof callback> | undefined
+  try {
+    await locker.query('LOCK TABLE "user" IN SHARE ROW EXCLUSIVE MODE')
+    pending = callback(request, redirect)
+    await expect.poll(async () => {
+      const locks = await pool.query(
+        "SELECT pid FROM pg_locks WHERE relation = 'user'::regclass AND mode = 'RowExclusiveLock' AND NOT granted",
+      )
+      return locks.rowCount
+    }, { timeout: 5_000 }).toBe(1)
+    await locker.query(
+      'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, true)',
+      [randomUUID(), "Fixture concurrent user", claims.email],
+    )
+    await locker.query("COMMIT")
+    expectError(await pending, "provider_error")
+  } finally {
+    await locker.query("ROLLBACK")
+    locker.release()
+    await pending?.catch(() => undefined)
+  }
+  expect(await currentUser(request)).toBeNull()
+  expect(await ownerIds(claims.sub)).toEqual([])
+})
+
 test("a callback without recoverable state stays on the app", async ({ request }) => {
   const url = await callback(request,
-    "/api/auth/callback/claude?state=not-found&code=bogus&errorCallbackURL=https://example.invalid",
+    "/api/auth/callback/claude?state=CLAUDE_FIXTURE_LOG_STATE_SENTINEL&code=bogus&errorCallbackURL=https://example.invalid",
   )
   expect(url.href).toBe(`${origin}/api/auth/error?error=invalid_callback`)
 })

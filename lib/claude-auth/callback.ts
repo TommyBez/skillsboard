@@ -4,11 +4,12 @@ import { runWithRequestState } from "@better-auth/core/context"
 import { getOAuthState, isAPIError } from "better-auth/api"
 import type { NextRequest } from "next/server"
 
+import { authLogger } from "@/lib/auth-logger"
 import { getAuthBaseUrl } from "@/lib/auth-environment"
 import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
 import { CLAUDE_PROVIDER_ERROR_FALLBACK, CLAUDE_PROVIDER_ID, claudeErrorDestination } from "@/lib/claude-auth/contract"
-import { claudeErrorDiagnostics } from "@/lib/claude-auth/errors"
 import { isClaudeSignInEnabled } from "@/lib/claude-auth/plugin"
+import { suppressClaudeAnalytics } from "@/lib/claude-auth/privacy"
 
 export function withClaudeCallbackErrorRedirect(
   request: NextRequest,
@@ -24,17 +25,18 @@ export function withClaudeCallbackErrorRedirect(
     try {
       const response = await handle(request)
       if (response.status < 500) return response
-      console.error("Claude OAuth callback failed")
     } catch (error) {
       if (isAPIError(error) && error.statusCode < 500) throw error
-      console.error("Claude OAuth callback failed", claudeErrorDiagnostics(error))
+      authLogger.log("error", "Claude OAuth callback failed", error)
     }
     const baseURL = getAuthBaseUrl() ?? request.nextUrl.origin
     const state = await getOAuthState()
-    const errorURL = (state?.serverContext?.provider === CLAUDE_PROVIDER_ID ? state.errorURL : undefined) ??
-      CLAUDE_PROVIDER_ERROR_FALLBACK
-    captureClaudeFailure("provider_error", claudeAuthPage(errorURL, baseURL),
-      (name) => request.cookies.get(name)?.value)
+    const claudeState = state?.serverContext?.provider === CLAUDE_PROVIDER_ID ? state : null
+    const errorURL = claudeState?.errorURL ?? CLAUDE_PROVIDER_ERROR_FALLBACK
+    if (claudeState && !suppressClaudeAnalytics(request.headers, claudeState.serverContext?.claudeAnalyticsOptOut)) {
+      captureClaudeFailure("provider_error", claudeAuthPage(errorURL, baseURL),
+        (name) => request.cookies.get(name)?.value)
+    }
     const location = claudeErrorDestination(errorURL, baseURL, "provider_error")
     return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } })
   })
