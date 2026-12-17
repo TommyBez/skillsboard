@@ -25,6 +25,20 @@ let posthogClient: PostHog | undefined
 
 function getPostHogClient() {
   if (!posthogClient) {
+    const fixturePort = Number(process.env.POSTHOG_TEST_SINK_PORT)
+    const useFixture = !process.env.VERCEL && process.env.VERCEL_ENV === "development" &&
+      Number.isInteger(fixturePort) && fixturePort > 0 && fixturePort <= 65535
+    if (useFixture) {
+      posthogClient = new PostHog("phc_claude_fixture", {
+        host: `http://127.0.0.1:${fixturePort}`,
+        flushAt: 1,
+        flushInterval: 0,
+        disableCompression: true,
+        waitUntil: after,
+      })
+      return posthogClient
+    }
+
     const token = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN ?? ""
     posthogClient = new PostHog(token, {
       host: process.env.NEXT_PUBLIC_POSTHOG_HOST,

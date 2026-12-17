@@ -28,6 +28,13 @@ const checks = [
     validate: (body) => body === null || typeof body === "object",
   },
   {
+    path: "/api/auth/sign-in/social",
+    method: "POST",
+    body: { provider: "claude" },
+    status: 404,
+    validate: (body) => body?.code === "PROVIDER_NOT_FOUND",
+  },
+  {
     path: "/.well-known/oauth-authorization-server",
     validate: (body) => body?.issuer === `${origin}/api/auth` && typeof body?.token_endpoint === "string",
   },
@@ -80,8 +87,13 @@ async function waitForServer() {
 let failed = false
 try {
   await waitForServer()
-  for (const { path, validate } of checks) {
-    const response = await fetch(origin + path, { headers: { accept: "application/json" } })
+  for (const { path, method = "GET", body: payload, status = 200, validate } of checks) {
+    const response = await fetch(origin + path, {
+      method,
+      redirect: "manual",
+      headers: { accept: "application/json", ...(payload ? { "content-type": "application/json", origin } : {}) },
+      body: payload ? JSON.stringify(payload) : undefined,
+    })
     const text = await response.text()
     let body
     try {
@@ -89,9 +101,9 @@ try {
     } catch {
       body = undefined
     }
-    const passed = response.status === 200 && validate(body)
+    const passed = response.status === status && validate(body)
     failed ||= !passed
-    console.log(`${passed ? "PASS" : "FAIL"} ${response.status} GET ${path}`)
+    console.log(`${passed ? "PASS" : "FAIL"} ${response.status} ${method} ${path}`)
     if (!passed) console.log(`  body: ${text.slice(0, 500)}`)
   }
 } catch (error) {

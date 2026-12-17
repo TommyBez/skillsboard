@@ -1,5 +1,6 @@
 import { mcp } from "@better-auth/mcp"
 import { betterAuth } from "better-auth"
+import { APIError, isAPIError } from "better-auth/api"
 import { emailOTP, jwt, organization } from "better-auth/plugins"
 import { nextCookies } from "better-auth/next-js"
 
@@ -11,6 +12,14 @@ import {
   getTrustedOrigins,
   isPreviewTestSignInEmail,
 } from "@/lib/auth-environment"
+import {
+  claudeAuthPlugin,
+  claudeDatabaseHooks,
+  claudeProvider,
+  isClaudeSignInEnabled,
+  validateClaudeUser,
+} from "@/lib/claude-auth/plugin"
+import { authLogger } from "@/lib/auth-logger"
 import { sendSignInOtp } from "@/lib/email/send-sign-in-otp"
 import { sendTeamInvitation } from "@/lib/email/send-team-invitation"
 import { pool } from "@/lib/db"
@@ -22,11 +31,27 @@ const otpExpiresInSeconds = 300
 
 export const auth = betterAuth({
   database: pool,
+  logger: authLogger,
+  onAPIError: {
+    onError(error, ctx) {
+      if (isAPIError(error) && error.statusCode < 500) return
+      ctx.logger.error("Auth request failed", error)
+      // Better Call logs uncaught exceptions directly, outside the auth logger.
+      if (!isAPIError(error)) throw new APIError("INTERNAL_SERVER_ERROR")
+    },
+  },
   secret: process.env.BETTER_AUTH_SECRET,
   baseURL: resolveAuthBaseUrl(),
   trustedOrigins: getTrustedOrigins(),
   session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
+  ...(isClaudeSignInEnabled() ? {
+    account: { updateAccountOnSignIn: false },
+    databaseHooks: claudeDatabaseHooks,
+    user: { validateUserInfo: validateClaudeUser },
+  } : {}),
   plugins: [
+    claudeProvider,
+    claudeAuthPlugin,
     emailOTP({
       otpLength: 6,
       expiresIn: otpExpiresInSeconds,
