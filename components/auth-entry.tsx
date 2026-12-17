@@ -8,9 +8,9 @@ import { PrivateEmail } from "@/components/private-email"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getDeploymentEnvironment } from "@/lib/auth-environment"
-import { CLAUDE_ERROR_PARAM, isClaudeAuthError, type ClaudeAuthPage } from "@/lib/claude-auth/contract"
+import { isClaudeAuthError, type ClaudeAuthPage } from "@/lib/claude-auth/contract"
 import { isClaudeSignInEnabled, readClaudeOtpPrefill } from "@/lib/claude-auth/server"
-import { getOAuthAuthorizeContinuePath, getOAuthQueryString } from "@/lib/oauth-continue"
+import { getClaudeErrorParam, getOAuthAuthorizeContinuePath, getOAuthQueryString } from "@/lib/oauth-continue"
 import { isInvitationPath, safeReturnTo } from "@/lib/safe-return-to"
 import { getSession } from "@/lib/session"
 
@@ -64,7 +64,7 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
       continueHref={oauthContinue}
       preserveQuery={oauthQuery}
       acceptAnyOtp={getDeploymentEnvironment() === "development"}
-      claude={await readClaudeEntry(params[CLAUDE_ERROR_PARAM])}
+      claude={await readClaudeEntry(getClaudeErrorParam(params))}
     />
   )
 }

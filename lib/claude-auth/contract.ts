@@ -1,11 +1,12 @@
 export const CLAUDE_PROVIDER_ID = "claude"
-/** Not `error`: an MCP client can send one, and Better Auth signs it with the rest of its request. */
-export const CLAUDE_ERROR_PARAM = "claude_error"
 export const CLAUDE_OTP_LINK_ERROR_HEADER = "x-claude-link-error"
 
 /** The UI tracks the button click. The callback tracks Claude auth outcomes. */
 export const CLAUDE_CLIENT_ANALYTICS_EVENT = "signup_form_submitted"
 export const CLAUDE_PROVIDER_ERROR_FALLBACK = "/sign-in"
+const BETTER_AUTH_ERROR_PATH = "/api/auth/error"
+/** Where Better Auth lists the names of the parameters its signature covers. */
+export const SIGNED_NAMES_PARAM = "ba_param"
 
 export const CLAUDE_AUTH_ERRORS = [
   "access_denied",
@@ -35,23 +36,36 @@ export function isClaudeAuthError(value: unknown): value is ClaudeAuthError {
 
 export function claudeAuthPage(url: string | undefined, baseURL: string): ClaudeAuthPage | undefined {
   if (!url) return
-  const path = new URL(url, baseURL).pathname
+  const path = new URL(url, baseURL).pathname.replace(/\/$/, "")
   if (path === "/sign-in") return "sign-in"
   if (path === "/sign-up") return "sign-up"
 }
 
-/** Our pages keep their query as it was. Any other page gets Better Auth's `error`. */
+/**
+ * The query parameter that carries a Claude failure to a page. Better Auth signs
+ * whatever an MCP client sends and lists the names in `ba_param`, so no fixed
+ * name is safe: this one is never on that list, and can be set and removed freely.
+ */
+export function claudeErrorParam(signedNames: readonly string[]) {
+  let name = "claude_error"
+  while (signedNames.includes(name)) name += "_"
+  return name
+}
+
 export function claudeErrorDestination(
   destination: string,
   baseURL: string,
   error: ClaudeAuthError,
 ) {
   const url = new URL(destination, baseURL)
-  url.searchParams.set(claudeAuthPage(destination, baseURL) ? CLAUDE_ERROR_PARAM : "error", error)
+  const param = url.pathname === BETTER_AUTH_ERROR_PATH
+    ? "error"
+    : claudeErrorParam(url.searchParams.getAll(SIGNED_NAMES_PARAM))
+  url.searchParams.set(param, error)
   return url.href
 }
 
-/** Better Auth appends its `error` last, so one before it belongs to the page. */
+/** Better Auth appends its `error` to the query as it was, so any before the last belong to the page. */
 export function takeFrameworkError(location: string, baseURL: string) {
   const url = new URL(location, baseURL)
   const errors = url.searchParams.getAll("error")

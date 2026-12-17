@@ -9,9 +9,10 @@ import { captureAnalyticsEvent } from "@/lib/analytics-client"
 import { syncPostHogIdentity } from "@/lib/posthog-client"
 import {
   CLAUDE_CLIENT_ANALYTICS_EVENT,
-  CLAUDE_ERROR_PARAM,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ID,
+  claudeErrorParam,
+  SIGNED_NAMES_PARAM,
   type ClaudeAuthError,
 } from "@/lib/claude-auth/contract"
 import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "@/lib/claude-auth/messages"
@@ -129,7 +130,7 @@ export function AuthForm({
 
     // A failure returns here, so the page's own query has to survive the trip.
     const errorUrl = new URL(window.location.href)
-    errorUrl.searchParams.delete(CLAUDE_ERROR_PARAM)
+    errorUrl.searchParams.delete(claudeErrorParam(errorUrl.searchParams.getAll(SIGNED_NAMES_PARAM)))
     const result = await authClient.signIn
       .social({
         provider: CLAUDE_PROVIDER_ID,

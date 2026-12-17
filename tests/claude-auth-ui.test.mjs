@@ -6,7 +6,7 @@ import "./helpers/register-app-aliases.mjs"
 
 const { CLAUDE_AUTH_ERRORS } = await import("../lib/claude-auth/contract.ts")
 const { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } = await import("../lib/claude-auth/messages.ts")
-const { getOAuthAuthorizeContinuePath, getOAuthQueryString } = await import("../lib/oauth-continue.ts")
+const { getClaudeErrorParam, getOAuthAuthorizeContinuePath, getOAuthQueryString } = await import("../lib/oauth-continue.ts")
 
 test("every Claude error has its message, and none blames the person", () => {
   assert.deepEqual(Object.keys(claudeAuthErrorMessages).sort(), [...CLAUDE_AUTH_ERRORS].sort())
@@ -46,22 +46,28 @@ test("a failed link after the code never says the sign-in failed", () => {
   assert.equal(claudeOtpLinkErrorMessage(null), null)
 })
 
-test("a Claude error never joins the MCP request it returned to, which keeps every parameter it signed", () => {
-  const request = {
-    client_id: "client",
-    response_type: "code",
-    state: "s",
-    error: "access_denied",
-    sig: "a+b/c=",
-    ba_param: ["client_id", "error", "state"],
+test("the MCP request keeps every parameter it signed, and Claude's code never joins it", () => {
+  const entries = (params) => Object.entries(params).flatMap(([key, value]) => [value].flat().map((item) => [key, item]))
+  const request = { client_id: "client", response_type: "code", state: "s", sig: "a+b/c=" }
+  for (const [signed, claudeParam] of [
+    [{}, "claude_error"],
+    [{ error: "access_denied" }, "claude_error"],
+    [{ claude_error: ["access_denied", "x"], returnTo: "/terms" }, "claude_error_"],
+    [{ claude_error: "access_denied", claude_error_: "access_denied" }, "claude_error__"],
+  ]) {
+    const all = { ...request, ...signed }
+    const params = { ...all, ba_param: ["ba_param", ...Object.keys(all).filter((name) => name !== "sig")] }
+    assert.equal(getClaudeErrorParam(params), undefined)
+
+    const failed = { ...params, [claudeParam]: "provider_error" }
+    assert.equal(getClaudeErrorParam(failed), "provider_error")
+    assert.deepEqual([...new URLSearchParams(getOAuthQueryString(failed))], entries(params))
+    assert.equal(getOAuthAuthorizeContinuePath(failed), `/api/auth/oauth2/authorize?${getOAuthQueryString(params)}`)
   }
-  const failed = { ...request, claude_error: "provider_error" }
-  assert.deepEqual(
-    [...new URLSearchParams(getOAuthQueryString(failed))],
-    Object.entries(request).flatMap(([key, value]) => [value].flat().map((item) => [key, item])),
+  assert.equal(
+    getOAuthQueryString({ ...request, returnTo: "/terms", claude_error: "provider_error" }),
+    getOAuthQueryString(request),
   )
-  assert.equal(getOAuthQueryString(failed), getOAuthQueryString(request))
-  assert.equal(getOAuthAuthorizeContinuePath(failed), getOAuthAuthorizeContinuePath(request))
 })
 
 test("the click is reported from both pages, and the outcome only by the server", async () => {

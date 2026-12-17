@@ -2,8 +2,10 @@ import { expect, type Page } from "@playwright/test"
 
 /**
  * Better Auth signs every parameter of an authorization request, including ones
- * it does not know, so an MCP client may well sign an `error` of its own.
+ * it does not know. An MCP client may therefore sign names this app also uses.
  */
+export const sharedNames = ["error", "claude_error", "returnTo"] as const
+
 export const pageSwitches = [
   ["sign-in", "sign-up"],
   ["sign-in", "sign-up", "sign-in"],
