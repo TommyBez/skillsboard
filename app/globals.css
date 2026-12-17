@@ -26,6 +26,7 @@
 @import './styles/landing/closing.css';
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant short (@media (max-height: 760px));
 
 @theme inline {
   --color-sidebar-ring: var(--sidebar-ring);

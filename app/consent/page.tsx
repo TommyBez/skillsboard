@@ -8,6 +8,7 @@ import { redirect } from "next/navigation"
 import { AccessShell } from "@/components/access-shell"
 import { ConsentForm } from "@/components/consent-form"
 import { PostHogIdentity } from "@/components/posthog-identity"
+import { PrivateEmail } from "@/components/private-email"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { auth } from "@/lib/auth"
@@ -26,7 +27,7 @@ interface ConsentPageProps {
 function buildOAuthQuery(params: Awaited<ConsentPageProps["searchParams"]>) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) value.forEach((item) => query.append(key, item))
+    if (Array.isArray(value)) for (const item of value) query.append(key, item)
     else if (value !== undefined) query.append(key, value)
   }
   return query.toString()
@@ -60,7 +61,7 @@ async function ConsentContent({ searchParams }: ConsentPageProps) {
     )
   }
 
-  let client
+  let client: Awaited<ReturnType<typeof auth.api.getOAuthClientPublicPrelogin>>
   try {
     client = await auth.api.getOAuthClientPublicPrelogin({
       headers: await headers(),
@@ -114,7 +115,7 @@ async function ConsentContent({ searchParams }: ConsentPageProps) {
       </ul>
 
       <p className="rounded-[16px] border border-border bg-muted/35 px-4 py-3 text-sm text-muted-foreground">
-        You are signed in as <span className="font-medium text-foreground">{session.user.email}</span>.
+        You are signed in as <PrivateEmail className="font-medium text-foreground">{session.user.email}</PrivateEmail>.
       </p>
 
       <ConsentForm />
@@ -124,7 +125,7 @@ async function ConsentContent({ searchParams }: ConsentPageProps) {
 
 function ConsentContentFallback() {
   return (
-    <div className="grid gap-5" aria-label="Loading authorization request">
+    <div role="status" className="grid gap-5" aria-label="Loading authorization request">
       <Skeleton className="h-16 rounded-2xl" />
       <Skeleton className="h-44 rounded-2xl" />
       <Skeleton className="h-12 rounded-2xl" />

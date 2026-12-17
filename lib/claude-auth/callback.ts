@@ -6,8 +6,13 @@ import type { NextRequest } from "next/server"
 
 import { authLogger } from "@/lib/auth-logger"
 import { getAuthBaseUrl } from "@/lib/auth-environment"
-import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
-import { CLAUDE_PROVIDER_ERROR_FALLBACK, CLAUDE_PROVIDER_ID, claudeErrorDestination } from "@/lib/claude-auth/contract"
+import { captureClaudeFailure } from "@/lib/claude-auth/analytics"
+import {
+  CLAUDE_PROVIDER_ERROR_FALLBACK,
+  CLAUDE_PROVIDER_ID,
+  claudeAuthPage,
+  claudeErrorDestination,
+} from "@/lib/claude-auth/contract"
 import { isClaudeSignInEnabled } from "@/lib/claude-auth/plugin"
 import { suppressClaudeAnalytics } from "@/lib/claude-auth/privacy"
 

@@ -36,7 +36,7 @@ export default function PrivacyPage() {
       description="This policy explains what Skills Board collects, why it is used, and the choices available to you."
     >
       <p className="font-mono text-xs font-semibold uppercase tracking-[0.14em] text-foreground">
-        Last updated October 31, 2026
+        Last updated December 16, 2026
       </p>
 
       <section>
@@ -60,6 +60,11 @@ export default function PrivacyPage() {
         <h2>Data we collect</h2>
         <ul>
           <li>Account data such as your name, email address, email verification status, and authentication sessions.</li>
+          <li>
+            Sign-In Data that Anthropic sends us when Sign in with Claude is available and you choose it: your Claude
+            account identifier, your email address, whether Anthropic marks that address as verified, and your name if
+            your Claude account provides one.
+          </li>
           <li>
             Team and library data such as organizations, memberships, invitations, saved skill sources, notes, prompts,
             tags, and collections.
@@ -86,6 +91,17 @@ export default function PrivacyPage() {
       </section>
 
       <section>
+        <h2>Sign in with Claude</h2>
+        <p>
+          We use Sign-In Data to create your Skills Board account or connect Claude to the one you already have, to sign
+          you in, and to maintain your account. Your name and email become part of your Skills Board account: teammates
+          can see them, and they appear in invitations you send. Signing in this way does not give us your Claude password, your
+          conversations, or any other data from your Claude account. You can always sign in with a one-time email code
+          instead.
+        </p>
+      </section>
+
+      <section>
         <h2>Legal bases</h2>
         <p>
           Where data protection law requires a legal basis, Skills Board relies on performance of the service you
@@ -101,6 +117,7 @@ export default function PrivacyPage() {
           <li>Neon for hosted application database services.</li>
           <li>Resend for transactional email.</li>
           <li>PostHog for production product analytics.</li>
+          <li>Anthropic for Sign in with Claude, when you choose it.</li>
           <li>GitHub and skills.sh when retrieving public skill and repository information at your request.</li>
         </ul>
         <p>
@@ -116,6 +133,10 @@ export default function PrivacyPage() {
           Account and workspace data is retained while needed to provide the service. Security, delivery, and diagnostic
           records are retained only as long as reasonably necessary for those purposes. Data may be kept longer when
           required by law or needed to resolve a dispute.
+        </p>
+        <p>
+          To close your account or have your Sign-In Data deleted, email us at the address below. We delete Sign-In Data
+          within 30 days after your account closes or you ask us to, unless the law requires us to keep it.
         </p>
       </section>
 

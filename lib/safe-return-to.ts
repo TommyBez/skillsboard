@@ -30,7 +30,8 @@ const excludedRoots = ["/api", "/sign-in", "/sign-up"]
  *
  * Any same-origin page qualifies, so every protected route the proxy gates can
  * hand its own URL through sign-in. External URLs, protocol-relative `//host`,
- * backslash tricks and control characters are rejected.
+ * backslash tricks, control characters and encoded path separators are
+ * rejected. Better Auth refuses the same ones, so every sign-in method agrees.
  */
 export function safeReturnTo(value: unknown, fallback = "/library") {
   if (typeof value !== "string" || !value.startsWith("/") || value.length > 2048) return fallback
@@ -48,7 +49,7 @@ export function safeReturnTo(value: unknown, fallback = "/library") {
   // (`/library/..//evil.com` → `//evil.com`), which a browser or `new URL`
   // would read as another host. Check the normalised form, not the input.
   const path = url.pathname
-  if (path.startsWith("//")) return fallback
+  if (path.startsWith("//") || /%2f|%5c/i.test(path)) return fallback
   if (excludedRoots.some((root) => path === root || path.startsWith(`${root}/`))) return fallback
   return `${path}${url.search}`
 }

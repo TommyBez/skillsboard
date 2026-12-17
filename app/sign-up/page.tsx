@@ -2,7 +2,7 @@ import { Suspense } from "react"
 import type { Metadata } from "next"
 
 import { AccessShell } from "@/components/access-shell"
-import { AuthEntry, AuthEntryFallback } from "@/components/auth-entry"
+import { AuthDescription, AuthEntry, AuthEntryFallback } from "@/components/auth-entry"
 import { siteConfig } from "@/lib/site"
 
 const socialDescription =
@@ -37,7 +37,7 @@ export default function SignUpPage({ searchParams }: SignUpPageProps) {
     <AccessShell
       marker="Create account"
       title="Create your shared AI skill library"
-      description="Enter your email for a one-time code, then start the free library your team can use across agent setups."
+      description={<AuthDescription mode="sign-up" />}
       editorialTitle="Stop answering the same “which skill?” question."
       editorialBody="Collect your team’s AI skills so colleagues can find them and choose the source, compatible command, or ZIP that fits their setup."
     >

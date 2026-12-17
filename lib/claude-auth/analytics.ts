@@ -4,13 +4,6 @@ import type { ClaudeAuthError, ClaudeAuthPage } from "@/lib/claude-auth/contract
 import { readPostHogAnonymousId } from "@/lib/posthog-anonymous-id"
 import { capturePostHogEvent } from "@/lib/posthog-server"
 
-export function claudeAuthPage(url: string | undefined, baseURL: string): ClaudeAuthPage | undefined {
-  if (!url) return
-  const path = new URL(url, baseURL).pathname
-  if (path === "/sign-in") return "sign-in"
-  if (path === "/sign-up") return "sign-up"
-}
-
 export function captureClaudeFailure(
   reason: ClaudeAuthError,
   page: ClaudeAuthPage | undefined,

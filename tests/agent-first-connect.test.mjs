@@ -226,13 +226,12 @@ test("OTP success identifies first, flushes the auth event, then reloads the des
     authForm,
     [
       /await syncPostHogIdentity\(\{ userId \}\)/,
-      /captureAnalyticsEvent\(/,
-      /window\.location\.assign\(destinationAfterOtp\(returnTo, mode\)\)/,
+      /captureAnalyticsEvent\([^)]*send_instantly: true/,
+      /window\.location\.assign\(nextUrl\)/,
     ],
     "OTP success",
   )
-  assert.equal((authForm.match(/send_instantly:\s*true/g) ?? []).length, 2)
-  assert.match(authForm, /window\.location\.assign\(continueHref\)/)
+  assert.match(authForm, /const destination = continueHref \?\? destinationAfterOtp\(returnTo, mode\)/)
   assert.doesNotMatch(authForm, /activeOrganizationId|authClient\.getSession\(/)
   assert.doesNotMatch(authForm, /router\.(?:push|refresh|replace)\(/)
 })

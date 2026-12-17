@@ -77,7 +77,8 @@ function expectError(destination: URL, reason: string) {
   expect(destination.searchParams.get("state")).toBe("state")
   expect(destination.searchParams.get("client_id")).toBe("fixture")
   expect(destination.searchParams.get("returnTo")).toBe("/invite/fixture")
-  expect(destination.searchParams.getAll("error")).toEqual([reason])
+  expect(destination.searchParams.getAll("claude_error")).toEqual([reason])
+  expect(destination.searchParams.has("error")).toBe(false)
   expect(destination.searchParams.has("error_description")).toBe(false)
   expect(destination.href).not.toContain("%40")
 }
@@ -436,7 +437,7 @@ test("a failed OAuth state lookup returns to sign-in without a recovered destina
     await locker.query('LOCK TABLE "verification" IN ACCESS EXCLUSIVE MODE')
     pending = callback(request, redirect)
     await cancelBlockedQuery("verification", "AccessShareLock")
-    expect((await pending).href).toBe(`${origin}/sign-in?error=provider_error`)
+    expect((await pending).href).toBe(`${origin}/sign-in?claude_error=provider_error`)
   } finally {
     await locker.query("ROLLBACK")
     locker.release()
@@ -542,7 +543,7 @@ for (const [mode, reason] of [
 test("omitting the error callback falls back to sign-in", async ({ request }) => {
   const claims = { ...identity("default-error-page"), email_verified: true as const }
   const redirect = await start(request, claims, "token_error", { errorCallbackURL: undefined })
-  expect((await callback(request, redirect)).href).toBe(`${origin}/sign-in?error=provider_error`)
+  expect((await callback(request, redirect)).href).toBe(`${origin}/sign-in?claude_error=provider_error`)
 })
 
 test("DNT and GPC suppress server events while the local sink receives control events", async ({ request, playwright }) => {

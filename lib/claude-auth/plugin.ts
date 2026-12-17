@@ -13,11 +13,12 @@ import { createRemoteJWKSet, decodeJwt } from "jose"
 import { z } from "zod"
 
 import {
-  CLAUDE_ERROR_PARAM,
+  claudeAuthPage,
   claudeErrorDestination,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ERROR_FALLBACK,
   CLAUDE_PROVIDER_ID,
+  takeFrameworkError,
   type ClaudeOtpPrefill,
 } from "@/lib/claude-auth/contract"
 import {
@@ -36,7 +37,7 @@ import {
   getClaudeOAuthConfig,
   mapClaudeCallbackError,
 } from "@/lib/claude-auth/policy"
-import { captureClaudeFailure, claudeAuthPage } from "@/lib/claude-auth/analytics"
+import { captureClaudeFailure } from "@/lib/claude-auth/analytics"
 import { readClaudeTokenResponse } from "@/lib/claude-auth/errors"
 import { suppressClaudeAnalytics } from "@/lib/claude-auth/privacy"
 import { claudeSuccessEvent } from "@/lib/claude-auth/outcome"
@@ -314,9 +315,8 @@ export const claudeAuthPlugin = {
           return
         }
 
-        const frameworkCode = location
-          ? new URL(location, baseURL).searchParams.getAll(CLAUDE_ERROR_PARAM).at(-1) ?? null
-          : null
+        const framework = location ? takeFrameworkError(location, baseURL) : null
+        const frameworkCode = framework?.code ?? null
         const recoveredStateError = !state && mapClaudeCallbackError(frameworkCode) === INVALID_CALLBACK
         let reason = claudeState || (!state && frameworkCode === "internal_server_error")
           ? mapClaudeCallbackError(frameworkCode)
@@ -341,7 +341,7 @@ export const claudeAuthPlugin = {
           reason = "provider_error"
         }
         const fallback = reason === "provider_error" ? CLAUDE_PROVIDER_ERROR_FALLBACK : `${baseURL}/error`
-        const destination = (claudeState?.errorURL ?? (recoveredStateError ? location : null)) ?? fallback
+        const destination = (claudeState?.errorURL ?? (recoveredStateError ? framework?.page : null)) ?? fallback
         const safeDestination = ctx.context.isTrustedOrigin(destination, { allowRelativePaths: true })
           ? destination
           : fallback

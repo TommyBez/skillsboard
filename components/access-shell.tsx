@@ -8,7 +8,7 @@ import { ThemeToggle } from "@/components/theme-toggle"
 interface AccessShellProps {
   marker: string
   title: string
-  description: string
+  description: ReactNode
   editorialTitle: string
   editorialBody: string
   children: ReactNode
@@ -63,7 +63,7 @@ export function AccessShell({
             </div>
           </div>
 
-          <div className="flex flex-1 items-center px-5 py-8 sm:px-9 sm:py-10 lg:px-14 xl:px-20">
+          <div className="flex flex-1 items-center px-5 py-8 sm:px-9 sm:py-10 short:py-5 lg:px-14 xl:px-20">
             <div className="mx-auto w-full max-w-[520px]">
               <div className="mb-7">
                 <h1 data-testid="access-shell" className="text-balance text-4xl font-semibold leading-[0.98] tracking-[-0.035em] sm:text-5xl">

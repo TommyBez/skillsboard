@@ -34,6 +34,11 @@ const checks = [
     status: 404,
     validate: (body) => body?.code === "PROVIDER_NOT_FOUND",
   },
+  // Claude sign-in is off here, so the pages must not offer it.
+  ...["/sign-in", "/sign-up"].map((path) => ({
+    path,
+    validate: (_body, html) => html.includes('type="email"') && !/Sign (in|up) with Claude/.test(html),
+  })),
   {
     path: "/.well-known/oauth-authorization-server",
     validate: (body) => body?.issuer === `${origin}/api/auth` && typeof body?.token_endpoint === "string",
@@ -101,7 +106,7 @@ try {
     } catch {
       body = undefined
     }
-    const passed = response.status === status && validate(body)
+    const passed = response.status === status && validate(body, text)
     failed ||= !passed
     console.log(`${passed ? "PASS" : "FAIL"} ${response.status} ${method} ${path}`)
     if (!passed) console.log(`  body: ${text.slice(0, 500)}`)

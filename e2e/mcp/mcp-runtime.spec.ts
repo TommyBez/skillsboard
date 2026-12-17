@@ -10,6 +10,8 @@ import {
 } from "@playwright/test"
 import { Pool } from "pg"
 
+import { codeSent, followSwitchLink, pageSwitches, queryEntries, requestCode, sharedNames } from "../signed-query"
+
 /**
  * MCP runtime suite: what an MCP client actually meets at `/api/mcp`.
  *
@@ -212,6 +214,46 @@ test("OAuth: dynamic client registration for a native loopback client", async ()
     `POST ${new URL(metadata.registration_endpoint).pathname} (native, ${REDIRECT_URI}) → ${registration.status()}`,
     `client_id ${registered.client_id} · public client, no secret`,
   ])
+})
+
+test("OAuth: a signed request survives switching between sign-in and sign-up", async ({ browser }) => {
+  const answers: Record<string, string> = {}
+  const cases = sharedNames.flatMap((name) => pageSwitches.map((path) => ({ name, path })))
+  for (const [index, { name, path: [first, ...rest] }] of cases.entries()) {
+    const context = await browser.newContext({
+      baseURL: BASE_URL,
+      // `next start` limits codes by client address, and every case is another person.
+      extraHTTPHeaders: { "x-forwarded-for": `10.1.0.${index + 1}` },
+    })
+    try {
+      const visitor = await context.newPage()
+      const authorize = new URL(state.authorizationServer!.authorization_endpoint)
+      authorize.search = new URLSearchParams({
+        response_type: "code",
+        client_id: state.clientId!,
+        redirect_uri: REDIRECT_URI,
+        scope: SCOPES,
+        state: "signed-query",
+        code_challenge: createHash("sha256").update("v".repeat(64)).digest("base64url"),
+        code_challenge_method: "S256",
+        [name]: "extension-value",
+      }).toString()
+      await visitor.goto(authorize.toString())
+      await expect(visitor).toHaveURL(/\/sign-in\?.*sig=/)
+      const signed = visitor.url()
+      expect(new URL(signed).searchParams.getAll("ba_param")).toContain(name)
+
+      if (first !== "sign-in") await visitor.goto(`/${first}${new URL(signed).search}`)
+      for (const next of rest) await followSwitchLink(visitor, next)
+      const label = `${name}: ${[first, ...rest].join(" → ")}`
+      answers[label] = await requestCode(visitor, `switch-${index}-${TEST_EMAIL}`)
+      expect.soft(queryEntries(visitor.url()), label).toEqual(queryEntries(signed))
+    } finally {
+      await context.close()
+    }
+  }
+  expect(Object.keys(answers)).toHaveLength(cases.length)
+  expect(answers).toEqual(Object.fromEntries(Object.keys(answers).map((label) => [label, codeSent])))
 })
 
 test("OAuth: sign in, authorize and consent in the browser", async () => {
