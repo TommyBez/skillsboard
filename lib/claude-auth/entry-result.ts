@@ -30,8 +30,8 @@ export async function claudeErrorDestination(
 ) {
   const url = new URL(destination, baseURL)
   const signedQuery = await readSignedOAuthQuery(url.searchParams, secret)
-  if (url.searchParams.has("sig") && !signedQuery) return url.href
   if (url.pathname === "/api/auth/error") {
+    if (url.searchParams.has("sig") && !signedQuery) return url.href
     if (!signedQuery?.has("error")) url.searchParams.set("error", result.error)
   } else {
     const token = await signJWT({ ...result, purpose }, secret, CLAUDE_ENTRY_TTL)
@@ -44,11 +44,13 @@ export async function readClaudeEntryResult(
   params: URLSearchParams,
   signedQuery: URLSearchParams | null,
   secret: string,
-): Promise<EntryResult | null> {
-  if (params.has("sig") && !signedQuery) return null
-  const tokens = params.getAll(errorParam(signedQuery))
-  if (tokens.length !== 1) return null
-  const claims = await verifyJWT(tokens[0], secret)
+) {
+  const name = errorParam(signedQuery)
+  const tokens = params.getAll(name)
+  const token = tokens[0]
+  if (!token || tokens.length !== 1) return null
+  const claims = await verifyJWT(token, secret)
   if (claims?.purpose !== purpose) return null
-  return entryResult.safeParse(claims).data ?? null
+  const result = entryResult.safeParse(claims).data
+  return result ? { result, parameter: [name, token] as const } : null
 }

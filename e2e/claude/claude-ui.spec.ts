@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import { makeSignature } from "better-auth/crypto"
 import { decodeJwt } from "jose"
 import { Pool } from "pg"
 
-import { CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { CLAUDE_OTP_ATTEMPT_HEADER, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
 import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "../../lib/claude-auth/messages"
 import { codeSent, followSwitchLink, pageSwitches, queryEntries, requestCode, sharedNames } from "../signed-query"
 
@@ -362,6 +363,80 @@ test("repeated signed errors survive a callback that lost its state cookie", asy
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.invalid_callback)
   expect(queryEntries(expectClaudeError(page.url(), "invalid_callback").href)).toEqual(queryEntries(signed))
   expect(await requestCode(page, identity("ui-signed-repeated").email)).toBe(codeSent)
+})
+
+for (const state of ["altered", "expired"] as const) {
+  test(`an ${state} OAuth query leaves the Claude retry and OTP fallback usable`, async ({ page }) => {
+    const claims = identity("ui-invalid-oauth")
+    const userId = await createUser(claims.email)
+    await openMcpRequest(page)
+    await answerAs(page, claims)
+    await claudeButton(page).click()
+    await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+
+    const oauth = expectClaudeError(page.url(), "account_not_linked").searchParams
+    if (state === "altered") {
+      oauth.append("ba_param", "claude_error")
+    } else {
+      const secret = process.env.BETTER_AUTH_SECRET
+      if (!secret) throw new Error("Missing fixture auth secret")
+      oauth.delete("sig")
+      oauth.set("exp", "1")
+      oauth.sort()
+      oauth.set("sig", await makeSignature(oauth.toString(), secret))
+    }
+
+    async function openInvalidQuery() {
+      const token = new URL(page.url()).searchParams.get("claude_error")
+      if (!token) throw new Error("Missing Claude entry result")
+      const query = new URLSearchParams(oauth)
+      query.set("claude_error", token)
+      query.set("returnTo", "/terms")
+      await page.goto(`/sign-in?${query}`)
+      await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+      await expect(page.getByLabel("Email")).toHaveValue(claims.email)
+    }
+
+    await openInvalidQuery()
+    const [retry] = await Promise.all([
+      page.waitForResponse(/\/api\/auth\/sign-in\/social$/),
+      claudeButton(page).click(),
+    ])
+    expect(retry.status()).toBe(200)
+    await expect(page).toHaveURL(/\/sign-in\?returnTo=%2Fterms&claude_error=/)
+    await openInvalidQuery()
+    await finishWithOtp(page)
+    await expect(page).toHaveURL(/\/terms$/)
+    expect(await claudeOwners(claims.sub)).toEqual([userId])
+  })
+}
+
+test("switching from sign-up to sign-in retains the Claude attempt alongside signed OAuth parameters", async ({ page }) => {
+  const claims = identity("ui-switch-attempt")
+  const userId = await createUser(claims.email)
+  const clientId = await openMcpRequest(page, [["claude_error", "client-extension"]])
+  await followSwitchLink(page, "sign-up")
+  await answerAs(page, claims)
+  await claudeButton(page).click()
+  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.account_not_linked)
+  const callbackURL = page.url()
+  const token = new URL(callbackURL).searchParams.get("claude_error_")
+  if (!token) throw new Error("Missing Claude entry result")
+
+  await followSwitchLink(page, "sign-in")
+  expect(queryEntries(page.url())).toEqual(queryEntries(callbackURL))
+  await expect(page.getByLabel("Email")).toHaveValue(claims.email)
+  const [verification] = await Promise.all([
+    page.waitForRequest(/\/api\/auth\/sign-in\/email-otp$/),
+    finishWithOtp(page),
+  ])
+  expect(verification.headers()[CLAUDE_OTP_ATTEMPT_HEADER]).toBe(decodeJwt(token).attemptId)
+  await expect(page).toHaveURL(/\/consent\?/)
+  const consent = new URL(page.url()).searchParams
+  expect(consent.get("client_id")).toBe(clientId)
+  expect(consent.get("claude_error")).toBe("client-extension")
+  expect(consent.has("claude_error_")).toBe(false)
+  expect(await claudeOwners(claims.sub)).toEqual([userId])
 })
 
 test("a failure sent to /sign-up/ still shows its message", async ({ page, baseURL }) => {

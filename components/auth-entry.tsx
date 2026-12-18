@@ -23,11 +23,11 @@ interface AuthEntryProps {
 
 async function readClaudeEntry(params: URLSearchParams, signedQuery: URLSearchParams | null, secret: string): Promise<ClaudeEntry | null> {
   if (!isClaudeSignInEnabled()) return null
-  const result = await readClaudeEntryResult(params, signedQuery, secret)
-  if (result?.error === "account_not_linked") {
-    return { ...result, prefillEmail: await readPrefillEmail(result.attemptId) }
+  const entry = await readClaudeEntryResult(params, signedQuery, secret)
+  if (entry?.result.error === "account_not_linked") {
+    return { ...entry.result, parameter: entry.parameter, prefillEmail: await readPrefillEmail(entry.result.attemptId) }
   }
-  return { error: result?.error ?? null }
+  return { error: entry?.result.error ?? null }
 }
 
 /** A failed prefill read must leave the OTP form usable. */
@@ -44,8 +44,8 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
   const [session, params, { secret }] = await Promise.all([getSession(), searchParams, auth.$context])
   const query = toSearchParams(params)
   const signedQuery = await readSignedOAuthQuery(query, secret)
-  const oauthQuery = signedQuery && isOAuthAuthorizeRequest(signedQuery) ? signedQuery.toString() : null
-  const oauthContinue = oauthQuery ? `/api/auth/oauth2/authorize?${oauthQuery}` : null
+  const oauthQuery = signedQuery?.toString() ?? null
+  const oauthContinue = signedQuery && isOAuthAuthorizeRequest(signedQuery) ? `/api/auth/oauth2/authorize?${oauthQuery}` : null
   const returnTo = safeReturnTo(typeof params.returnTo === "string" ? params.returnTo : undefined)
 
   if (session?.user) {
@@ -69,7 +69,7 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
       mode={mode}
       returnTo={returnTo}
       continueHref={oauthContinue}
-      preserveQuery={oauthQuery}
+      oauthQuery={oauthQuery}
       acceptAnyOtp={getDeploymentEnvironment() === "development"}
       claude={await readClaudeEntry(query, signedQuery, secret)}
     />

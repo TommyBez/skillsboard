@@ -67,7 +67,10 @@ test("only a verified OAuth query can reserve names, and only a signed Claude re
   const query = destination.searchParams
   const verified = await readSignedOAuthQuery(query, secret)
   assert.equal(verified?.toString(), original.toString())
-  assert.deepEqual(await readClaudeEntryResult(query, verified, secret), failure)
+  assert.deepEqual(await readClaudeEntryResult(query, verified, secret), {
+    result: failure,
+    parameter: ["claude_error_", query.get("claude_error_")],
+  })
 
   const altered = new URLSearchParams(query)
   altered.append("ba_param", "claude_error_")
@@ -78,7 +81,7 @@ test("only a verified OAuth query can reserve names, and only a signed Claude re
   ordinary.searchParams.append("ba_param", "claude_error")
   ordinary.searchParams.set("claude_error_", "provider_error")
   assert.equal(await readSignedOAuthQuery(ordinary.searchParams, secret), null)
-  assert.deepEqual(await readClaudeEntryResult(ordinary.searchParams, null, secret), failure)
+  assert.deepEqual((await readClaudeEntryResult(ordinary.searchParams, null, secret))?.result, failure)
   ordinary.searchParams.set("claude_error", "provider_error")
   assert.equal(await readClaudeEntryResult(ordinary.searchParams, null, secret), null)
 })
@@ -93,10 +96,27 @@ test("Better Auth's error page keeps its signed error", async () => {
   )
 })
 
+for (const state of ["missing", "altered", "expired"]) {
+  test(`an OAuth query with signature state "${state}" does not suppress a valid Claude result`, async () => {
+    const oauth = await signedRequest({ exp: state === "expired" ? "1" : String(2 ** 32) })
+    if (state === "missing") oauth.delete("sig")
+    if (state === "altered") oauth.append("ba_param", "claude_error")
+
+    const destination = new URL(await claudeErrorDestination("/sign-in", baseURL, failure, secret))
+    for (const [name, value] of oauth) destination.searchParams.append(name, value)
+    const verified = await readSignedOAuthQuery(destination.searchParams, secret)
+    assert.equal(verified, null)
+    assert.deepEqual((await readClaudeEntryResult(destination.searchParams, verified, secret))?.result, failure)
+
+    const callback = new URL(await claudeErrorDestination(`/sign-in?${oauth}`, baseURL, failure, secret))
+    assert.deepEqual((await readClaudeEntryResult(callback.searchParams, null, secret))?.result, failure)
+  })
+}
+
 test("the click is reported from both pages, and the outcome only by the server", async () => {
   const authForm = await readFile(new URL("../components/auth-form.tsx", import.meta.url), "utf8")
   const start = authForm.indexOf("async function handleClaudeSignIn")
-  const beforeRequest = authForm.slice(start, authForm.indexOf("authClient.signIn", start))
+  const beforeRequest = authForm.slice(start, authForm.indexOf("authEntryClient.signIn", start))
   assert.match(
     beforeRequest,
     /CLAUDE_CLIENT_ANALYTICS_EVENT,\s*\{ method: "claude", signup_context: signupContext, page: mode \}/,

@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react
 import Link from "next/link"
 import { REGEXP_ONLY_DIGITS } from "input-otp"
 import { ArrowRightIcon, Loader2Icon } from "lucide-react"
-import { authClient } from "@/lib/auth-client"
+import { authEntryClient } from "@/lib/auth-client"
 import { captureAnalyticsEvent } from "@/lib/analytics-client"
 import { syncPostHogIdentity } from "@/lib/posthog-client"
 import {
@@ -32,8 +32,8 @@ interface AuthFormProps {
   returnTo?: string
   /** Resume OAuth/MCP authorize after login (full-page navigation). */
   continueHref?: string | null
-  /** Query string preserved when switching between sign-in and sign-up. */
-  preserveQuery?: string | null
+  /** OAuth query verified by the server before rendering the form. */
+  oauthQuery?: string | null
   /** Development-only: any 6-digit code is accepted and no email is sent. */
   acceptAnyOtp?: boolean
   /** Present only when the server has Claude sign-in enabled. */
@@ -42,7 +42,12 @@ interface AuthFormProps {
 
 export type ClaudeEntry =
   | { error: Exclude<ClaudeAuthError, "account_not_linked"> | null }
-  | { error: "account_not_linked"; prefillEmail: string | null; attemptId: ClaudeOtpAttemptId }
+  | {
+      error: "account_not_linked"
+      prefillEmail: string | null
+      attemptId: ClaudeOtpAttemptId
+      parameter: readonly [name: string, token: string]
+    }
 
 const RESEND_COOLDOWN_SECONDS = 60
 const OTP_LENGTH = 6
@@ -73,11 +78,15 @@ function useInteractive() {
   return useSyncExternalStore(subscribeToNothing, () => true, () => false)
 }
 
+function authPageHref(mode: AuthFormProps["mode"], query: URLSearchParams) {
+  return query.size ? `/${mode}?${query}` : `/${mode}`
+}
+
 export function AuthForm({
   mode,
   returnTo = "/library",
   continueHref = null,
-  preserveQuery = null,
+  oauthQuery = null,
   acceptAnyOtp = false,
   claude = null,
 }: AuthFormProps) {
@@ -95,12 +104,12 @@ export function AuthForm({
   const isSignUp = mode === "sign-up"
   const signupContext = returnTo.startsWith("/invite/") ? "team_invitation" : "new_team"
   const destination = continueHref ?? destinationAfterOtp(returnTo, mode)
-  const alternateHref = (() => {
-    const path = isSignUp ? "/sign-in" : "/sign-up"
-    if (preserveQuery) return `${path}?${preserveQuery}`
-    if (returnTo !== "/library") return `${path}?returnTo=${encodeURIComponent(returnTo)}`
-    return path
-  })()
+  const oauthBody = oauthQuery ? { oauth_query: oauthQuery } : {}
+  const pageQuery = new URLSearchParams(oauthQuery ?? undefined)
+  if (returnTo !== "/library" && !pageQuery.has("returnTo")) pageQuery.set("returnTo", returnTo)
+  const errorCallbackURL = authPageHref(mode, pageQuery)
+  if (claude?.error === "account_not_linked") pageQuery.set(...claude.parameter)
+  const alternateHref = authPageHref(isSignUp ? "sign-in" : "sign-up", pageQuery)
 
   useEffect(() => {
     if (resendIn <= 0) return
@@ -128,13 +137,12 @@ export function AuthForm({
       { send_instantly: true },
     )
 
-    // A failure returns here, so the page's own query has to survive the trip.
-    const errorUrl = new URL(window.location.href)
-    const result = await authClient.signIn
+    const result = await authEntryClient.signIn
       .social({
+        ...oauthBody,
         provider: CLAUDE_PROVIDER_ID,
         callbackURL: destination,
-        errorCallbackURL: `${errorUrl.pathname}${errorUrl.search}`,
+        errorCallbackURL,
       })
       .catch(() => null)
     if (result?.data?.url) {
@@ -155,7 +163,8 @@ export function AuthForm({
   }
 
   async function sendOtp(nextEmail: string) {
-    const result = await authClient.emailOtp.sendVerificationOtp({
+    const result = await authEntryClient.emailOtp.sendVerificationOtp({
+      ...oauthBody,
       email: nextEmail,
       type: "sign-in",
     })
@@ -215,8 +224,8 @@ export function AuthForm({
     try {
       const displayName = name.trim() || emailLocalPart(email)
       let claudeLinkError: string | null = null
-      const result = await authClient.signIn.emailOtp(
-        { email, otp: nextOtp, name: displayName },
+      const result = await authEntryClient.signIn.emailOtp(
+        { ...oauthBody, email, otp: nextOtp, name: displayName },
         {
           headers: claudeAttempt ? { [CLAUDE_OTP_ATTEMPT_HEADER]: claudeAttempt } : undefined,
           onResponse({ response }) {

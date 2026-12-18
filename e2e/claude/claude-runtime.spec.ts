@@ -1,9 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type APIRequestContext } from "@playwright/test"
 import { decodeJwt } from "jose"
-import { Pool } from "pg"
 
 import { CLAUDE_OTP_ATTEMPT_HEADER, CLAUDE_OTP_LINK_ERROR_HEADER, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { claudeOtpAttemptId } from "../../lib/claude-auth/entry-result"
+import { finalizeClaudeOtpIntent, readClaudeOtpIntent } from "../../lib/claude-auth/ownership"
+import { pool } from "../../lib/db"
 
 const origin = process.env.BETTER_AUTH_URL ?? "http://localhost:3100"
 const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
@@ -11,7 +13,6 @@ const databaseURL = process.env.DATABASE_URL
 if (!databaseURL || !["localhost", "127.0.0.1"].includes(new URL(databaseURL).hostname)) {
   throw new Error("Claude runtime tests require a disposable local PostgreSQL database")
 }
-const pool = new Pool({ connectionString: databaseURL })
 test.afterAll(() => pool.end())
 
 const successPath = "/consent?client_id=fixture&state=state&redirect_uri=http%3A%2F%2Flocalhost%2Fcb"
@@ -310,7 +311,13 @@ for (const mode of ["same_email", "different_email", "expired", "consumed", "con
       }
     }
     if (mode === "expired") {
-      await pool.query('UPDATE "verification" SET "expiresAt" = now() WHERE id = $1', [intentId])
+      const id = claudeOtpAttemptId.parse(attemptId)
+      expect(await readClaudeOtpIntent(id)).toMatchObject({ ...claims, userId })
+      await pool.query('UPDATE "verification" SET "expiresAt" = now() - interval \'1 minute\' WHERE id = $1', [intentId])
+      expect(await readClaudeOtpIntent(id)).toBeNull()
+      expect(await finalizeClaudeOtpIntent(id, { id: userId, email: claims.email, emailVerified: true }))
+        .toEqual({ status: "unavailable" })
+      expect((await pool.query('SELECT id FROM "verification" WHERE id = $1', [intentId])).rowCount).toBe(1)
     }
 
     if (mode === "consumed") {
