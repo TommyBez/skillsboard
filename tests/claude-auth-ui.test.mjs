@@ -36,7 +36,7 @@ test("every Claude error has its message, and none blames the person", () => {
   assert.equal(claudeAuthErrorMessages.invalid_callback, claudeAuthErrorMessages.provider_error)
   assert.equal(
     claudeAuthErrorMessages.account_not_linked,
-    "To connect Claude to your existing account, sign in once with the code we email you.",
+    "Confirm your email with the one-time code we send you to finish with Claude.",
   )
   assert.equal(
     claudeAuthErrorMessages.already_linked_other_user,

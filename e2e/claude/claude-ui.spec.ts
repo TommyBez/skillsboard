@@ -215,6 +215,26 @@ for (const { path, label, description } of [
   })
 }
 
+for (const path of ["/sign-in", "/sign-up"]) {
+  for (const { error, mode } of [
+    { error: "account_not_linked", mode: undefined },
+    { error: "access_denied", mode: "access_denied" },
+  ] as const) {
+    test(`${path} keeps the OTP button above the fold at 1280×720 with the ${error} error`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 720 })
+      await answerAs(page, identity("ui-fold"), mode)
+      await page.goto(path)
+      await claudeButton(page).click()
+      await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages[error])
+      expect(new URL(page.url()).pathname).toBe(path)
+
+      await expect(errorAlert(page)).toBeInViewport({ ratio: 1 })
+      await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeInViewport({ ratio: 1 })
+      expect(await page.evaluate(() => window.scrollY)).toBe(0)
+    })
+  }
+}
+
 test("a new person from /sign-up goes to onboarding", async ({ page }) => {
   const claims = verifiedIdentity("ui-new")
   await answerAs(page, claims)

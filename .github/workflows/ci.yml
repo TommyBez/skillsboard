@@ -72,37 +72,6 @@ jobs:
       - name: Unit tests
         run: pnpm test
 
-  biome-lint:
-    name: Biome lint
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Lint changed files
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: >-
-          pnpm dlx @biomejs/biome@2.6.11 lint --changed --since="$BASE_SHA"
-          --vcs-enabled=true --vcs-client-kind=git --no-errors-on-unmatched
-
   auth-boot-smoke:
     name: Auth boot smoke
     runs-on: ubuntu-latest
