@@ -2,8 +2,16 @@ import { oauthProviderClient } from "@better-auth/oauth-provider/client"
 import { createAuthClient } from "better-auth/react"
 import { emailOTPClient, organizationClient } from "better-auth/client/plugins"
 
+// Forms navigate themselves so they can show an outcome before leaving.
+const disableDefaultFetchPlugins = true
+
 export const authClient = createAuthClient({
-  // Forms navigate themselves: an automatic redirect would leave before they can show an outcome.
-  disableDefaultFetchPlugins: true,
-  plugins: [emailOTPClient(), organizationClient(), oauthProviderClient()],
+  disableDefaultFetchPlugins,
+  plugins: [organizationClient(), oauthProviderClient()],
+})
+
+// AuthEntry supplies the verified OAuth query explicitly for sign-in requests.
+export const authEntryClient = createAuthClient({
+  disableDefaultFetchPlugins,
+  plugins: [emailOTPClient()],
 })

@@ -4,6 +4,7 @@ import { runWithRequestState } from "@better-auth/core/context"
 import { getOAuthState, isAPIError } from "better-auth/api"
 import type { NextRequest } from "next/server"
 
+import { auth } from "@/lib/auth"
 import { authLogger } from "@/lib/auth-logger"
 import { getAuthBaseUrl } from "@/lib/auth-environment"
 import { captureClaudeFailure } from "@/lib/claude-auth/analytics"
@@ -11,8 +12,8 @@ import {
   CLAUDE_PROVIDER_ERROR_FALLBACK,
   CLAUDE_PROVIDER_ID,
   claudeAuthPage,
-  claudeErrorDestination,
 } from "@/lib/claude-auth/contract"
+import { claudeErrorDestination } from "@/lib/claude-auth/entry-result"
 import { isClaudeSignInEnabled } from "@/lib/claude-auth/plugin"
 import { suppressClaudeAnalytics } from "@/lib/claude-auth/privacy"
 
@@ -43,7 +44,8 @@ export function withClaudeCallbackErrorRedirect(
       captureClaudeFailure("provider_error", claudeAuthPage(errorURL, baseURL),
         (name) => request.cookies.get(name)?.value)
     }
-    const location = claudeErrorDestination(errorURL, baseURL, "provider_error")
+    const { secret } = await auth.$context
+    const location = await claudeErrorDestination(errorURL, baseURL, { error: "provider_error" }, secret)
     return new Response(null, { status: 302, headers: { location, "cache-control": "no-store" } })
   })
 }

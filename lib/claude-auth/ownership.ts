@@ -3,14 +3,12 @@ import { and, eq, gt } from "drizzle-orm"
 import { z } from "zod"
 
 import { CLAUDE_PROVIDER_ID, type ClaudeAuthPage } from "@/lib/claude-auth/contract"
+import { claudeOtpAttemptId, type ClaudeOtpAttemptId } from "@/lib/claude-auth/entry-result"
 import { asciiEmail } from "@/lib/claude-auth/policy"
 import { db } from "@/lib/db"
 import { account, user, verification } from "@/lib/db/schema"
 
-export const CLAUDE_INTENT_COOKIE = "claude_otp_intent"
 const CLAUDE_INTENT_TTL = 300
-// Keep the signed reference past the DB expiry so OTP can report a missed link.
-export const CLAUDE_INTENT_COOKIE_TTL = 1800
 
 const intentSchema = z.object({
   sub: z.string().min(1),
@@ -45,17 +43,19 @@ export async function findClaudeEmailMatch(email: string) {
 }
 
 export async function createClaudeOtpIntent(intent: Intent) {
-  const id = `claude-otp:${randomUUID()}`
+  const attemptId = claudeOtpAttemptId.parse(randomUUID())
+  const id = `claude-otp:${attemptId}`
   await db.insert(verification).values({
     id,
     identifier: id,
     value: JSON.stringify(intent),
     expiresAt: new Date(Date.now() + CLAUDE_INTENT_TTL * 1000),
   })
-  return id
+  return attemptId
 }
 
-function liveIntent(id: string) {
+function liveIntent(attemptId: ClaudeOtpAttemptId) {
+  const id = `claude-otp:${attemptId}`
   return and(
     eq(verification.id, id),
     eq(verification.identifier, id),
@@ -63,9 +63,9 @@ function liveIntent(id: string) {
   )
 }
 
-export async function readClaudeOtpIntent(id: string) {
+export async function readClaudeOtpIntent(attemptId: ClaudeOtpAttemptId) {
   const [row] = await db.select({ value: verification.value })
-    .from(verification).where(liveIntent(id)).limit(1)
+    .from(verification).where(liveIntent(attemptId)).limit(1)
   return row ? intentSchema.parse(JSON.parse(row.value)) : null
 }
 
@@ -76,11 +76,11 @@ type OtpLinkResult = {
 }
 
 export function finalizeClaudeOtpIntent(
-  id: string,
+  attemptId: ClaudeOtpAttemptId,
   otpUser: { id: string; email: string; emailVerified: boolean },
 ) {
   return db.transaction(async (tx): Promise<OtpLinkResult | null> => {
-    const [row] = await tx.delete(verification).where(liveIntent(id))
+    const [row] = await tx.delete(verification).where(liveIntent(attemptId))
       .returning({ value: verification.value })
     if (!row) return { status: "unavailable" }
 

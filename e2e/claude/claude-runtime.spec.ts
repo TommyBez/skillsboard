@@ -1,8 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type APIRequestContext } from "@playwright/test"
-import { Pool } from "pg"
+import { decodeJwt } from "jose"
 
-import { CLAUDE_OTP_LINK_ERROR_HEADER, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { CLAUDE_OTP_ATTEMPT_HEADER, CLAUDE_OTP_LINK_ERROR_HEADER, CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
+import { claudeOtpAttemptId } from "../../lib/claude-auth/entry-result"
+import { finalizeClaudeOtpIntent, readClaudeOtpIntent } from "../../lib/claude-auth/ownership"
+import { pool } from "../../lib/db"
 
 const origin = process.env.BETTER_AUTH_URL ?? "http://localhost:3100"
 const fixture = `http://127.0.0.1:${process.env.CLAUDE_OIDC_FIXTURE_PORT ?? "3417"}`
@@ -10,7 +13,6 @@ const databaseURL = process.env.DATABASE_URL
 if (!databaseURL || !["localhost", "127.0.0.1"].includes(new URL(databaseURL).hostname)) {
   throw new Error("Claude runtime tests require a disposable local PostgreSQL database")
 }
-const pool = new Pool({ connectionString: databaseURL })
 test.afterAll(() => pool.end())
 
 const successPath = "/consent?client_id=fixture&state=state&redirect_uri=http%3A%2F%2Flocalhost%2Fcb"
@@ -71,16 +73,23 @@ async function callback(browser: APIRequestContext, url: string, timeout?: numbe
   return new URL(response.headers().location, origin)
 }
 
+function claudeResult(destination: URL) {
+  const token = destination.searchParams.get("claude_error")
+  if (!token) throw new Error("Missing Claude entry result")
+  return decodeJwt<{ error: string; attemptId?: string }>(token)
+}
+
 function expectError(destination: URL, reason: string) {
   expect(destination.origin).toBe(origin)
   expect(destination.pathname).toBe("/sign-up")
   expect(destination.searchParams.get("state")).toBe("state")
   expect(destination.searchParams.get("client_id")).toBe("fixture")
   expect(destination.searchParams.get("returnTo")).toBe("/invite/fixture")
-  expect(destination.searchParams.getAll("claude_error")).toEqual([reason])
+  expect(claudeResult(destination).error).toBe(reason)
   expect(destination.searchParams.has("error")).toBe(false)
   expect(destination.searchParams.has("error_description")).toBe(false)
   expect(destination.href).not.toContain("%40")
+  return claudeResult(destination).attemptId
 }
 
 async function startMcpAuthorization(browser: APIRequestContext) {
@@ -117,9 +126,10 @@ async function sendOtp(browser: APIRequestContext, email: string) {
   expect(response.status()).toBe(200)
 }
 
-async function otp(browser: APIRequestContext, email: string) {
+async function otp(browser: APIRequestContext, email: string, attemptId?: string) {
   await sendOtp(browser, email)
-  const signIn = await post(browser, "sign-in/email-otp", { email, otp: "123456" })
+  const signIn = await post(browser, "sign-in/email-otp", { email, otp: "123456" },
+    attemptId ? { [CLAUDE_OTP_ATTEMPT_HEADER]: attemptId } : undefined)
   expect(signIn.status()).toBe(200)
   return { userId: (await signIn.json()).user.id as string, response: signIn }
 }
@@ -266,17 +276,18 @@ for (const mode of ["same_email", "different_email", "expired", "consumed", "con
       await setup.dispose()
     }
 
-    expectError(await callback(request, await start(request, claims)), "account_not_linked")
+    const attemptId = expectError(await callback(request, await start(request, claims)), "account_not_linked")
     expect(await currentUser(request)).toBeNull()
     expect(await ownerIds(claims.sub)).toEqual([])
 
     const storage = await request.storageState()
-    const intentCookie = storage.cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
+    const intentCookie = storage.cookies.find(({ name }) => name.endsWith(`.claude_otp_intent.${attemptId}`))
     expect(intentCookie?.httpOnly).toBe(true)
     if (!intentCookie) throw new Error("Missing signed Claude intent cookie")
     expect(intentCookie.value).not.toContain(claims.email)
     expect(intentCookie.expires).toBeGreaterThan(Date.now() / 1000 + 300)
-    const intentId = decodeURIComponent(intentCookie.value.split(".")[0])
+    expect(decodeURIComponent(intentCookie.value.split(".")[0])).toBe(attemptId)
+    const intentId = `claude-otp:${attemptId}`
     const intent = await pool.query<{ value: string }>(
       'SELECT value FROM "verification" WHERE id = $1', [intentId],
     )
@@ -300,7 +311,13 @@ for (const mode of ["same_email", "different_email", "expired", "consumed", "con
       }
     }
     if (mode === "expired") {
-      await pool.query('UPDATE "verification" SET "expiresAt" = now() WHERE id = $1', [intentId])
+      const id = claudeOtpAttemptId.parse(attemptId)
+      expect(await readClaudeOtpIntent(id)).toMatchObject({ ...claims, userId })
+      await pool.query('UPDATE "verification" SET "expiresAt" = now() - interval \'1 minute\' WHERE id = $1', [intentId])
+      expect(await readClaudeOtpIntent(id)).toBeNull()
+      expect(await finalizeClaudeOtpIntent(id, { id: userId, email: claims.email, emailVerified: true }))
+        .toEqual({ status: "unavailable" })
+      expect((await pool.query('SELECT id FROM "verification" WHERE id = $1', [intentId])).rowCount).toBe(1)
     }
 
     if (mode === "consumed") {
@@ -313,26 +330,26 @@ for (const mode of ["same_email", "different_email", "expired", "consumed", "con
           intentCookie.value = `${intentCookie.value.slice(0, -4)}ABCD`
           const tampered = await playwright.request.newContext({ baseURL: origin, storageState: storage })
           try {
-            return await otp(tampered, otpEmail)
+            return await otp(tampered, otpEmail, attemptId)
           } finally {
             await tampered.dispose()
           }
         })()
-      : await otp(request, otpEmail)
+      : await otp(request, otpEmail, attemptId)
     if (mode === "conflict") {
       expect(signedIn.response.headers()[CLAUDE_OTP_LINK_ERROR_HEADER]).toBe("already_linked_other_user")
     }
     if (mode === "expired" || mode === "consumed") {
       expect(signedIn.response.headers()[CLAUDE_OTP_LINK_ERROR_HEADER]).toBe("intent_unavailable")
       expect(await currentUser(request)).toMatchObject({ id: userId })
-      expect((await request.storageState()).cookies.some(({ name }) => name.endsWith(".claude_otp_intent")))
+      expect((await request.storageState()).cookies.some(({ name }) => name.endsWith(`.claude_otp_intent.${attemptId}`)))
         .toBe(false)
     }
     expect(await ownerIds(claims.sub)).toEqual(
       mode === "same_email" ? [userId] : otherOwnerId ? [otherOwnerId] : [],
     )
 
-    if (mode !== "expired" && mode !== "tampered_cookie") {
+    if (mode !== "tampered_cookie") {
       const consumed = await pool.query('SELECT id FROM "verification" WHERE id = $1', [intentId])
       expect(consumed.rowCount).toBe(0)
     }
@@ -349,10 +366,10 @@ test("concurrent OTP claims leave exactly one owner for a Claude subject", async
     const first = identity("race-first")
     const second = { ...identity("race-second"), sub: first.sub }
     const users = await Promise.all([otp(request, first.email), otp(other, second.email)])
-    expectError(await callback(request, await start(request, first)), "account_not_linked")
-    expectError(await callback(other, await start(other, second)), "account_not_linked")
+    const firstAttempt = expectError(await callback(request, await start(request, first)), "account_not_linked")
+    const secondAttempt = expectError(await callback(other, await start(other, second)), "account_not_linked")
 
-    const results = await Promise.all([otp(request, first.email), otp(other, second.email)])
+    const results = await Promise.all([otp(request, first.email, firstAttempt), otp(other, second.email, secondAttempt)])
     const owners = await ownerIds(first.sub)
     expect(owners).toHaveLength(1)
     expect(users.map(({ userId }) => userId)).toContain(owners[0])
@@ -369,11 +386,11 @@ test("a verified Claude email alone cannot link to an unverified local user", as
     'INSERT INTO "user" (id, name, email, "emailVerified") VALUES ($1, $2, $3, false)',
     [randomUUID(), "Unverified fixture", claims.email],
   )
-  expectError(await callback(request, await start(request, { ...claims, email_verified: true })),
+  const attemptId = expectError(await callback(request, await start(request, { ...claims, email_verified: true })),
     "account_not_linked")
   expect(await currentUser(request)).toBeNull()
   expect(await ownerIds(claims.sub)).toEqual([])
-  const { userId } = await otp(request, claims.email)
+  const { userId } = await otp(request, claims.email, attemptId)
   expect(await ownerIds(claims.sub)).toEqual([userId])
 })
 
@@ -437,7 +454,9 @@ test("a failed OAuth state lookup returns to sign-in without a recovered destina
     await locker.query('LOCK TABLE "verification" IN ACCESS EXCLUSIVE MODE')
     pending = callback(request, redirect)
     await cancelBlockedQuery("verification", "AccessShareLock")
-    expect((await pending).href).toBe(`${origin}/sign-in?claude_error=provider_error`)
+    const destination = await pending
+    expect(destination.pathname).toBe("/sign-in")
+    expect(claudeResult(destination).error).toBe("provider_error")
   } finally {
     await locker.query("ROLLBACK")
     locker.release()
@@ -472,7 +491,7 @@ test("Claude explicit linking is unavailable even to a signed-in user", async ({
 
 test("a new unverified email stays anonymous until OTP and then keeps its Claude link", async ({ request }) => {
   const claims = identity("new-unverified")
-  expectError(await callback(request, await start(request, claims)), "account_not_linked")
+  const attemptId = expectError(await callback(request, await start(request, claims)), "account_not_linked")
   expect(await currentUser(request)).toBeNull()
   expect(await ownerIds(claims.sub)).toEqual([])
   expect((await pool.query('SELECT id FROM "user" WHERE email = $1', [claims.email])).rowCount).toBe(0)
@@ -504,7 +523,7 @@ test("a new unverified email stays anonymous until OTP and then keeps its Claude
   expect(login.pathname).toBe("/sign-in")
   expect(login.searchParams.has("code")).toBe(false)
 
-  const { userId } = await otp(request, claims.email)
+  const { userId } = await otp(request, claims.email, attemptId)
   expect(await currentUser(request)).toMatchObject({ id: userId, emailVerified: true })
   expect(await ownerIds(claims.sub)).toEqual([userId])
   await otp(request, claims.email)
@@ -543,7 +562,9 @@ for (const [mode, reason] of [
 test("omitting the error callback falls back to sign-in", async ({ request }) => {
   const claims = { ...identity("default-error-page"), email_verified: true as const }
   const redirect = await start(request, claims, "token_error", { errorCallbackURL: undefined })
-  expect((await callback(request, redirect)).href).toBe(`${origin}/sign-in?claude_error=provider_error`)
+  const destination = await callback(request, redirect)
+  expect(destination.pathname).toBe("/sign-in")
+  expect(claudeResult(destination).error).toBe("provider_error")
 })
 
 test("DNT and GPC suppress server events while the local sink receives control events", async ({ request, playwright }) => {
@@ -599,14 +620,14 @@ test("DNT and GPC suppress server events while the local sink receives control e
 
   const claims = identity("privacy-otp")
   const redirect = await start(request, claims, undefined, undefined, { "Sec-GPC": "1" })
-  expectError(await callback(request, redirect), "account_not_linked")
+  const attemptId = expectError(await callback(request, redirect), "account_not_linked")
   const { cookies } = await request.storageState()
-  const intent = cookies.find(({ name }) => name.endsWith(".claude_otp_intent"))
+  const intent = cookies.find(({ name }) => name.endsWith(`.claude_otp_intent.${attemptId}`))
   if (!intent) throw new Error("Missing signed Claude intent cookie")
-  const id = decodeURIComponent(intent.value.split(".")[0])
+  const id = `claude-otp:${attemptId}`
   const { rows } = await pool.query<{ value: string }>('SELECT value FROM "verification" WHERE id = $1', [id])
   expect(JSON.parse(rows[0].value)).toMatchObject({ analyticsOptOut: true })
-  const { userId } = await otp(request, claims.email)
+  const { userId } = await otp(request, claims.email, attemptId)
   expect(await ownerIds(claims.sub)).toEqual([userId])
 
   // The next event sent through the same SDK queue is the delivery barrier.
