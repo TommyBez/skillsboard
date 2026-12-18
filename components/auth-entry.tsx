@@ -7,10 +7,12 @@ import { AuthForm, type ClaudeEntry } from "@/components/auth-form"
 import { PrivateEmail } from "@/components/private-email"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { auth } from "@/lib/auth"
 import { getDeploymentEnvironment } from "@/lib/auth-environment"
-import { isClaudeAuthError, type ClaudeAuthPage } from "@/lib/claude-auth/contract"
+import type { ClaudeAuthPage } from "@/lib/claude-auth/contract"
+import { readClaudeEntryResult, type ClaudeOtpAttemptId } from "@/lib/claude-auth/entry-result"
 import { isClaudeSignInEnabled, readClaudeOtpPrefill } from "@/lib/claude-auth/server"
-import { getClaudeErrorParam, getOAuthAuthorizeContinuePath, getOAuthQueryString } from "@/lib/oauth-continue"
+import { isOAuthAuthorizeRequest, readSignedOAuthQuery, toSearchParams } from "@/lib/oauth-continue"
 import { isInvitationPath, safeReturnTo } from "@/lib/safe-return-to"
 import { getSession } from "@/lib/session"
 
@@ -19,16 +21,19 @@ interface AuthEntryProps {
   searchParams: Promise<Record<string, string | string[] | undefined>>
 }
 
-async function readClaudeEntry(error: unknown): Promise<ClaudeEntry | null> {
+async function readClaudeEntry(params: URLSearchParams, signedQuery: URLSearchParams | null, secret: string): Promise<ClaudeEntry | null> {
   if (!isClaudeSignInEnabled()) return null
-  const claudeError = isClaudeAuthError(error) ? error : null
-  return { error: claudeError, prefillEmail: claudeError === "account_not_linked" ? await readPrefillEmail() : null }
+  const result = await readClaudeEntryResult(params, signedQuery, secret)
+  if (result?.error === "account_not_linked") {
+    return { ...result, prefillEmail: await readPrefillEmail(result.attemptId) }
+  }
+  return { error: result?.error ?? null }
 }
 
-/** Only saves typing, so a failed read must not take the form down with it. */
-async function readPrefillEmail() {
+/** A failed prefill read must leave the OTP form usable. */
+async function readPrefillEmail(attemptId: ClaudeOtpAttemptId) {
   try {
-    return (await readClaudeOtpPrefill())?.email ?? null
+    return await readClaudeOtpPrefill(attemptId)
   } catch {
     console.error("Unable to read the Claude email prefill")
     return null
@@ -36,9 +41,11 @@ async function readPrefillEmail() {
 }
 
 export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
-  const [session, params] = await Promise.all([getSession(), searchParams])
-  const oauthContinue = getOAuthAuthorizeContinuePath(params)
-  const oauthQuery = getOAuthQueryString(params)
+  const [session, params, { secret }] = await Promise.all([getSession(), searchParams, auth.$context])
+  const query = toSearchParams(params)
+  const signedQuery = await readSignedOAuthQuery(query, secret)
+  const oauthQuery = signedQuery && isOAuthAuthorizeRequest(signedQuery) ? signedQuery.toString() : null
+  const oauthContinue = oauthQuery ? `/api/auth/oauth2/authorize?${oauthQuery}` : null
   const returnTo = safeReturnTo(typeof params.returnTo === "string" ? params.returnTo : undefined)
 
   if (session?.user) {
@@ -64,7 +71,7 @@ export async function AuthEntry({ mode, searchParams }: AuthEntryProps) {
       continueHref={oauthContinue}
       preserveQuery={oauthQuery}
       acceptAnyOtp={getDeploymentEnvironment() === "development"}
-      claude={await readClaudeEntry(getClaudeErrorParam(params))}
+      claude={await readClaudeEntry(query, signedQuery, secret)}
     />
   )
 }

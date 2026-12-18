@@ -14,17 +14,20 @@ import { z } from "zod"
 
 import {
   claudeAuthPage,
-  claudeErrorDestination,
+  CLAUDE_OTP_ATTEMPT_HEADER,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ERROR_FALLBACK,
   CLAUDE_PROVIDER_ID,
   takeFrameworkError,
-  type ClaudeOtpPrefill,
 } from "@/lib/claude-auth/contract"
 import {
+  claudeErrorDestination,
+  CLAUDE_ENTRY_TTL,
+  claudeOtpAttemptId,
+  type ClaudeOtpAttemptId,
+} from "@/lib/claude-auth/entry-result"
+import {
   claudeAccountId,
-  CLAUDE_INTENT_COOKIE,
-  CLAUDE_INTENT_COOKIE_TTL,
   createClaudeOtpIntent,
   finalizeClaudeOtpIntent,
   findClaudeEmailMatch,
@@ -213,9 +216,9 @@ export const validateClaudeUser: NonNullable<BetterAuthOptions["user"]>["validat
 type AuthHook = Parameters<typeof createAuthMiddleware>[0]
 type HookContext = Parameters<AuthHook>[0]
 
-function intentCookie(ctx: HookContext) {
-  return ctx.context.createAuthCookie(CLAUDE_INTENT_COOKIE, {
-    maxAge: CLAUDE_INTENT_COOKIE_TTL,
+function intentCookie(ctx: HookContext, attemptId: ClaudeOtpAttemptId) {
+  return ctx.context.createAuthCookie(`claude_otp_intent.${attemptId}`, {
+    maxAge: CLAUDE_ENTRY_TTL,
     httpOnly: true,
     sameSite: "lax",
   })
@@ -238,15 +241,16 @@ const INVALID_CALLBACK = "invalid_callback"
 export const claudeAuthPlugin = {
   id: "claude-auth",
   endpoints: {
-    readClaudeOtpPrefill: createAuthEndpoint.serverOnly({ method: "GET" },
-      async (ctx): Promise<ClaudeOtpPrefill | null> => {
-        if (!isClaudeSignInEnabled()) return null
-        const id = await ctx.getSignedCookie(intentCookie(ctx).name, ctx.context.secret)
-        if (!id) return null
-        const intent = await readClaudeOtpIntent(id)
-        return intent ? { email: intent.email } : null
-      },
-    ),
+    readClaudeOtpPrefill: createAuthEndpoint.serverOnly({
+      method: "GET",
+      query: z.object({ attemptId: claudeOtpAttemptId }),
+    }, async (ctx) => {
+      if (!isClaudeSignInEnabled()) return null
+      const { attemptId } = ctx.query
+      const cookie = intentCookie(ctx, attemptId)
+      if (await ctx.getSignedCookie(cookie.name, ctx.context.secret) !== attemptId) return null
+      return (await readClaudeOtpIntent(attemptId))?.email ?? null
+    }),
   },
   hooks: oauthConfig ? {
     before: [{
@@ -322,17 +326,18 @@ export const claudeAuthPlugin = {
           ? mapClaudeCallbackError(frameworkCode)
           : INVALID_CALLBACK
         const decision = flow?.decision
+        let attemptId: ClaudeOtpAttemptId | undefined
         try {
           const winner = flow?.attemptedUserId ? await findClaudeOwner(flow.sub) : undefined
           if (winner && winner.id !== flow?.attemptedUserId) {
             reason = "already_linked_other_user"
           } else if (flow && decision?.kind === "otp_required") {
-            const cookie = intentCookie(ctx)
             const id = await createClaudeOtpIntent({
               sub: flow.sub, email: decision.email, userId: decision.userId, page, analyticsOptOut,
             })
+            const cookie = intentCookie(ctx, id)
             await ctx.setSignedCookie(cookie.name, id, ctx.context.secret, cookie.attributes)
-            reason = "account_not_linked"
+            attemptId = id
           } else if (reason === "account_not_linked") {
             reason = "provider_error"
           }
@@ -340,27 +345,35 @@ export const claudeAuthPlugin = {
           ctx.context.logger.error("Unable to complete Claude callback", error)
           reason = "provider_error"
         }
-        const fallback = reason === "provider_error" ? CLAUDE_PROVIDER_ERROR_FALLBACK : `${baseURL}/error`
+        const result = attemptId
+          ? { error: "account_not_linked" as const, attemptId }
+          : { error: reason === "account_not_linked" ? "provider_error" as const : reason }
+        const fallback = result.error === "provider_error" ? CLAUDE_PROVIDER_ERROR_FALLBACK : `${baseURL}/error`
         const destination = (claudeState?.errorURL ?? (recoveredStateError ? framework?.page : null)) ?? fallback
         const safeDestination = ctx.context.isTrustedOrigin(destination, { allowRelativePaths: true })
           ? destination
           : fallback
         if (!analyticsOptOut) {
-          captureClaudeFailure(reason, page ?? claudeAuthPage(safeDestination, baseURL), ctx.getCookie)
+          captureClaudeFailure(result.error, page ?? claudeAuthPage(safeDestination, baseURL), ctx.getCookie)
         }
-        throw ctx.redirect(claudeErrorDestination(safeDestination, baseURL, reason))
+        throw ctx.redirect(await claudeErrorDestination(safeDestination, baseURL, result, ctx.context.secret))
       }),
     }, {
       matcher: (ctx) => ctx.path === "/sign-in/email-otp" && !!ctx.context.newSession,
       handler: createAuthMiddleware(async (ctx) => {
         const otpUser = ctx.context.newSession?.user
         if (!otpUser) return
-        const cookie = intentCookie(ctx)
-        const id = await ctx.getSignedCookie(cookie.name, ctx.context.secret)
-        if (!id) return
+        const attempt = claudeOtpAttemptId.safeParse(ctx.headers?.get(CLAUDE_OTP_ATTEMPT_HEADER))
+        if (!attempt.success) return
+        const attemptId = attempt.data
+        const cookie = intentCookie(ctx, attemptId)
+        if (await ctx.getSignedCookie(cookie.name, ctx.context.secret) !== attemptId) {
+          ctx.setHeader(CLAUDE_OTP_LINK_ERROR_HEADER, "intent_unavailable")
+          return
+        }
 
         try {
-          const result = await finalizeClaudeOtpIntent(id, otpUser)
+          const result = await finalizeClaudeOtpIntent(attemptId, otpUser)
           ctx.setCookie(cookie.name, "", { ...cookie.attributes, maxAge: 0 })
           if (result?.status === "linked" && !suppressClaudeAnalytics(ctx.headers, result.analyticsOptOut)) {
             capturePostHogEvent({

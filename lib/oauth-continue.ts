@@ -1,38 +1,30 @@
-import { claudeErrorParam, SIGNED_NAMES_PARAM } from "@/lib/claude-auth/contract"
+import { verifyOAuthQueryParams } from "@better-auth/oauth-provider"
+
+const SIGNED_NAMES_PARAM = "ba_param"
 
 type Params = Record<string, string | string[] | undefined>
 
-const signedNames = (params: Params) => [params[SIGNED_NAMES_PARAM] ?? []].flat()
-
-/** The Claude failure this page was opened with, never a parameter the MCP client signed. */
-export function getClaudeErrorParam(params: Params) {
-  return params[claudeErrorParam(signedNames(params))]
-}
-
-function buildOAuthQuery(params: Params): URLSearchParams | null {
-  const signed = signedNames(params)
-  // Removing a signed parameter would break the request, even one that shares a name with ours.
-  const ours = ["returnTo", claudeErrorParam(signed)].filter((name) => !signed.includes(name))
+export function toSearchParams(params: Params) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (value === undefined || ours.includes(key)) continue
+    if (value === undefined) continue
     for (const item of [value].flat()) query.append(key, item)
   }
-
-  if (!query.get("client_id") || !query.get("response_type")) return null
   return query
 }
 
-/** Rebuild the authorize URL so sign-in can resume an MCP/OAuth request. */
-export function getOAuthAuthorizeContinuePath(params: Params): string | null {
-  const query = buildOAuthQuery(params)
-  return query ? `/api/auth/oauth2/authorize?${query.toString()}` : null
+/** Only expose the parameter names after Better Auth verifies the projection. */
+export async function readSignedOAuthQuery(params: URLSearchParams, secret: string) {
+  const signedNames = new Set(params.getAll(SIGNED_NAMES_PARAM))
+  if (!params.has("sig") || !signedNames.has(SIGNED_NAMES_PARAM)) return null
+
+  const query = new URLSearchParams()
+  for (const [name, value] of params) {
+    if (name === "sig" || signedNames.has(name)) query.append(name, value)
+  }
+  return await verifyOAuthQueryParams(query.toString(), secret) ? query : null
 }
 
-/** Preserve OAuth query params when switching between sign-in and sign-up. */
-export function getOAuthQueryString(params: Params): string | null {
-  const query = buildOAuthQuery(params)
-  if (!query) return null
-  const serialized = query.toString()
-  return serialized.length > 0 ? serialized : null
+export function isOAuthAuthorizeRequest(query: URLSearchParams) {
+  return !!(query.get("client_id") && query.get("response_type"))
 }

@@ -9,12 +9,12 @@ import { captureAnalyticsEvent } from "@/lib/analytics-client"
 import { syncPostHogIdentity } from "@/lib/posthog-client"
 import {
   CLAUDE_CLIENT_ANALYTICS_EVENT,
+  CLAUDE_OTP_ATTEMPT_HEADER,
   CLAUDE_OTP_LINK_ERROR_HEADER,
   CLAUDE_PROVIDER_ID,
-  claudeErrorParam,
-  SIGNED_NAMES_PARAM,
   type ClaudeAuthError,
 } from "@/lib/claude-auth/contract"
+import type { ClaudeOtpAttemptId } from "@/lib/claude-auth/entry-result"
 import { claudeAuthErrorMessages, claudeOtpLinkErrorMessage } from "@/lib/claude-auth/messages"
 import { ClaudeSignInButton } from "@/components/claude-sign-in-button"
 import { TermsNotice } from "@/components/terms-notice"
@@ -40,10 +40,9 @@ interface AuthFormProps {
   claude?: ClaudeEntry | null
 }
 
-export interface ClaudeEntry {
-  error: ClaudeAuthError | null
-  prefillEmail: string | null
-}
+export type ClaudeEntry =
+  | { error: Exclude<ClaudeAuthError, "account_not_linked"> | null }
+  | { error: "account_not_linked"; prefillEmail: string | null; attemptId: ClaudeOtpAttemptId }
 
 const RESEND_COOLDOWN_SECONDS = 60
 const OTP_LENGTH = 6
@@ -83,7 +82,8 @@ export function AuthForm({
   claude = null,
 }: AuthFormProps) {
   const [step, setStep] = useState<"email" | "otp" | "signed-in">("email")
-  const [email, setEmail] = useState(claude?.prefillEmail ?? "")
+  const [email, setEmail] = useState(claude?.error === "account_not_linked" ? claude.prefillEmail ?? "" : "")
+  const [claudeAttempt] = useState(claude?.error === "account_not_linked" ? claude.attemptId : undefined)
   const [name, setName] = useState("")
   const [otp, setOtp] = useState("")
   const [error, setError] = useState(claude?.error ? claudeAuthErrorMessages[claude.error] : "")
@@ -130,7 +130,6 @@ export function AuthForm({
 
     // A failure returns here, so the page's own query has to survive the trip.
     const errorUrl = new URL(window.location.href)
-    errorUrl.searchParams.delete(claudeErrorParam(errorUrl.searchParams.getAll(SIGNED_NAMES_PARAM)))
     const result = await authClient.signIn
       .social({
         provider: CLAUDE_PROVIDER_ID,
@@ -219,6 +218,7 @@ export function AuthForm({
       const result = await authClient.signIn.emailOtp(
         { email, otp: nextOtp, name: displayName },
         {
+          headers: claudeAttempt ? { [CLAUDE_OTP_ATTEMPT_HEADER]: claudeAttempt } : undefined,
           onResponse({ response }) {
             claudeLinkError = response.headers.get(CLAUDE_OTP_LINK_ERROR_HEADER)
           },

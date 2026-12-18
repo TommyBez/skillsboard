@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { claudeAuthPage, claudeErrorDestination, isClaudeAuthError, takeFrameworkError } from "../lib/claude-auth/contract.ts"
+import { claudeAuthPage, isClaudeAuthError, takeFrameworkError } from "../lib/claude-auth/contract.ts"
 import {
   asciiEmail,
   claudeLinkDecision,
@@ -69,29 +69,6 @@ test("callback errors use the UI contract and preserve the original destination"
     assert.equal(isClaudeAuthError(result), true)
   }
   const baseURL = "https://skillsboard.example/api/auth"
-  const page = "/sign-up?returnTo=%2Finvite%2F123&state=state&client_id=client&error=signed&error_description=signed&claude_error=old#error"
-  const destination = new URL(claudeErrorDestination(page, baseURL, "access_denied"))
-  assert.equal(destination.pathname, "/sign-up")
-  assert.equal(destination.searchParams.get("returnTo"), "/invite/123")
-  assert.equal(destination.searchParams.get("state"), "state")
-  assert.equal(destination.searchParams.get("client_id"), "client")
-  assert.deepEqual(destination.searchParams.getAll("claude_error"), ["access_denied"])
-  assert.deepEqual(destination.searchParams.getAll("error"), ["signed"])
-  assert.equal(destination.searchParams.get("error_description"), "signed")
-  assert.equal(destination.hash, "#error")
-  assert.equal(
-    claudeErrorDestination(`${baseURL}/error`, baseURL, "invalid_callback"),
-    `${baseURL}/error?error=invalid_callback`,
-  )
-  const signed = "/sign-in?claude_error=signed&ba_param=ba_param&ba_param=claude_error&sig=s"
-  assert.equal(
-    claudeErrorDestination(claudeErrorDestination(signed, baseURL, "access_denied"), baseURL, "provider_error"),
-    `https://skillsboard.example${signed}&claude_error_=provider_error`,
-  )
-  assert.equal(
-    claudeErrorDestination("/sign-up/?returnTo=%2Fterms", baseURL, "access_denied"),
-    "https://skillsboard.example/sign-up/?returnTo=%2Fterms&claude_error=access_denied",
-  )
   assert.equal(claudeAuthPage("/sign-up/?returnTo=%2Fterms", baseURL), "sign-up")
   assert.equal(claudeAuthPage("/", baseURL), undefined)
 

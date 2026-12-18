@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { expect, test, type Locator, type Page } from "@playwright/test"
+import { decodeJwt } from "jose"
 import { Pool } from "pg"
 
 import { CLAUDE_PROVIDER_ID } from "../../lib/claude-auth/contract"
@@ -67,9 +68,14 @@ async function claudeOwners(sub: string) {
 
 const claudeButton = (page: Page) => page.getByRole("button", { name: /^Sign (in|up) with Claude$/ })
 const errorAlert = (page: Page) => page.locator("form").getByRole("alert")
-const pathOf = (page: Page) => {
-  const { pathname, search } = new URL(page.url())
-  return pathname + search
+function expectClaudeError(url: string, reason: string, param = "claude_error") {
+  const destination = new URL(url)
+  const [token, ...duplicates] = destination.searchParams.getAll(param)
+  expect(duplicates).toHaveLength(0)
+  if (!token) throw new Error("Missing Claude entry result")
+  expect(decodeJwt(token).error).toBe(reason)
+  destination.searchParams.delete(param)
+  return destination
 }
 
 async function finishWithOtp(page: Page) {
@@ -227,12 +233,12 @@ test("/sign-in keeps returnTo through a failure and the retry", async ({ page })
   await answerAs(page, claims, "access_denied")
   await claudeButton(page).click()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.access_denied)
-  expect(pathOf(page)).toBe(`${signIn}&claude_error=access_denied`)
+  expect(expectClaudeError(page.url(), "access_denied").href).toBe(new URL(signIn, page.url()).href)
 
   await answerAs(page, claims, "token_error")
   await claudeButton(page).click()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.provider_error)
-  expect(pathOf(page)).toBe(`${signIn}&claude_error=provider_error`)
+  expect(expectClaudeError(page.url(), "provider_error").href).toBe(new URL(signIn, page.url()).href)
 
   await answerAs(page, claims)
   await claudeButton(page).click()
@@ -302,7 +308,7 @@ for (const name of ["error", "claude_error"] as const) {
       await answerAs(page, claims, mode)
       await claudeButton(page).click()
       await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages[code])
-      expect(queryEntries(page.url())).toEqual([...queryEntries(signed), `${claudeParam}=${code}`].sort())
+      expect(queryEntries(expectClaudeError(page.url(), code, claudeParam).href)).toEqual(queryEntries(signed))
     }
     expect(await requestCode(page, claims.email)).toBe(codeSent)
     await page.reload()
@@ -334,7 +340,7 @@ test("repeated signed errors survive a callback that lost its state cookie", asy
   })
   await claudeButton(page).click()
   await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.invalid_callback)
-  expect(queryEntries(page.url())).toEqual([...queryEntries(signed), "claude_error=invalid_callback"].sort())
+  expect(queryEntries(expectClaudeError(page.url(), "invalid_callback").href)).toEqual(queryEntries(signed))
   expect(await requestCode(page, identity("ui-signed-repeated").email)).toBe(codeSent)
 })
 
@@ -371,6 +377,31 @@ for (const destination of ["returnTo", "invitation", "MCP"] as const) {
     expect(await claudeOwners(claims.sub)).toEqual([userId])
   })
 }
+
+test("two tabs confirming the same email keep their Claude attempts separate", async ({ page, context }) => {
+  const first = identity("ui-first-attempt")
+  const second = { ...identity("ui-second-attempt"), email: first.email }
+  const userId = await createUser(first.email)
+
+  await answerAs(page, first)
+  await page.goto("/sign-in?returnTo=%2Fterms")
+  await claudeButton(page).click()
+  await expect(page.getByLabel("Email")).toHaveValue(first.email)
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await expect(page.getByLabel("One-time code")).toBeVisible()
+
+  const other = await context.newPage()
+  await answerAs(other, second)
+  await other.goto("/sign-in?returnTo=%2Fterms")
+  await claudeButton(other).click()
+  await expect(other.getByLabel("Email")).toHaveValue(second.email)
+
+  await page.getByLabel("One-time code").fill("123456")
+  await page.getByRole("button", { name: /^Verify/ }).click()
+  await expect(page).toHaveURL(/\/terms$/)
+  expect(await claudeOwners(first.sub)).toEqual([userId])
+  expect(await claudeOwners(second.sub)).toEqual([])
+})
 
 for (const destination of ["onboarding", "invitation", "MCP"] as const) {
   test(`a new person with an unverified email confirms it from /sign-up and keeps the ${destination} step`, async ({ page }) => {
@@ -513,11 +544,9 @@ for (const method of ["Claude", "OTP"] as const) {
   })
 }
 
-test("an already connected Claude account is named on the page", async ({ page }) => {
+test("an unsigned Claude error is ignored", async ({ page }) => {
   await page.goto("/sign-in?claude_error=already_linked_other_user")
-  await expect(errorAlert(page)).toHaveText(claudeAuthErrorMessages.already_linked_other_user)
-  await page.goto("/sign-in?claude_error=%3Cb%3Eunknown")
-  await expect(claudeButton(page)).toBeVisible()
+  await expect(claudeButton(page)).toBeEnabled()
   await expect(errorAlert(page)).toHaveCount(0)
 })
 

@@ -1,4 +1,4 @@
-import { getOAuthAuthorizeContinuePath } from "@/lib/oauth-continue"
+import { isOAuthAuthorizeRequest } from "@/lib/oauth-continue"
 import { isInvitationPath, safeReturnTo } from "@/lib/safe-return-to"
 
 /**
@@ -32,15 +32,6 @@ export function buildSessionCheckedSignInPath(returnTo?: string) {
   return `/sign-in?${query.toString()}`
 }
 
-function toParamRecord(searchParams: URLSearchParams) {
-  const record: Record<string, string | string[]> = {}
-  for (const key of new Set(searchParams.keys())) {
-    const values = searchParams.getAll(key)
-    record[key] = values.length > 1 ? values : values[0]
-  }
-  return record
-}
-
 /**
  * Where the edge should send a `/sign-in` or `/sign-up` request that carries a
  * session cookie, or `null` to let the page decide.
@@ -67,11 +58,10 @@ function toParamRecord(searchParams: URLSearchParams) {
 export function resolveSignedInAuthRedirect(searchParams: URLSearchParams): string | null {
   if (searchParams.has(SESSION_CHECKED_PARAM)) return null
 
-  const params = toParamRecord(searchParams)
-  if (getOAuthAuthorizeContinuePath(params)) return null
+  if (isOAuthAuthorizeRequest(searchParams)) return null
 
   const returnTo = safeReturnTo(
-    typeof params.returnTo === "string" ? params.returnTo : undefined,
+    searchParams.getAll("returnTo").length === 1 ? searchParams.get("returnTo") : undefined,
   )
   return isInvitationPath(returnTo) ? null : returnTo
 }

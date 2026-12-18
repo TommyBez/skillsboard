@@ -1,39 +1,10 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 
-import { stripTypeScriptTypes } from "node:module"
-
-/**
- * The other unit tests transpile one self-contained file. This module composes
- * `safe-return-to` and `oauth-continue`, and the point of the test is that the
- * composition matches what `AuthEntry` does — so the real dependencies are
- * loaded rather than stubbed. Resolve `@/…` specifiers to data URLs, depth
- * first, and hand Node the stitched graph.
- */
-const loaded = new Map()
-
-async function loadModule(repoPath) {
-  const cached = loaded.get(repoPath)
-  if (cached) return cached
-
-  const source = await readFile(new URL(`../${repoPath}.ts`, import.meta.url), "utf8")
-  const outputText = stripTypeScriptTypes(source, { mode: "transform" })
-
-  let resolved = outputText
-  for (const [, specifier] of outputText.matchAll(/from ["']@\/([^"']+)["']/g)) {
-    const dependency = await loadModule(specifier)
-    resolved = resolved.replaceAll(`"@/${specifier}"`, `"${dependency}"`)
-    resolved = resolved.replaceAll(`'@/${specifier}'`, `"${dependency}"`)
-  }
-
-  const url = `data:text/javascript;base64,${Buffer.from(resolved).toString("base64")}`
-  loaded.set(repoPath, url)
-  return url
-}
+import "./helpers/register-app-aliases.mjs"
 
 const { resolveSignedInAuthRedirect, buildSessionCheckedSignInPath, SESSION_CHECKED_PARAM } =
-  await import(await loadModule("lib/auth-entry-redirect"))
+  await import("../lib/auth-entry-redirect.ts")
 
 const resolve = (query) => resolveSignedInAuthRedirect(new URLSearchParams(query))
 

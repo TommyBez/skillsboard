@@ -4,9 +4,6 @@ export const CLAUDE_OTP_LINK_ERROR_HEADER = "x-claude-link-error"
 /** The UI tracks the button click. The callback tracks Claude auth outcomes. */
 export const CLAUDE_CLIENT_ANALYTICS_EVENT = "signup_form_submitted"
 export const CLAUDE_PROVIDER_ERROR_FALLBACK = "/sign-in"
-const BETTER_AUTH_ERROR_PATH = "/api/auth/error"
-/** Where Better Auth lists the names of the parameters its signature covers. */
-export const SIGNED_NAMES_PARAM = "ba_param"
 
 export const CLAUDE_AUTH_ERRORS = [
   "access_denied",
@@ -28,7 +25,7 @@ export function isClaudeOtpLinkError(value: unknown): value is ClaudeOtpLinkErro
   return CLAUDE_OTP_LINK_ERRORS.some((error) => error === value)
 }
 export type ClaudeAuthPage = "sign-in" | "sign-up"
-export type ClaudeOtpPrefill = Readonly<{ email: string }>
+export const CLAUDE_OTP_ATTEMPT_HEADER = "x-claude-otp-attempt"
 
 export function isClaudeAuthError(value: unknown): value is ClaudeAuthError {
   return CLAUDE_AUTH_ERRORS.some((error) => error === value)
@@ -39,30 +36,6 @@ export function claudeAuthPage(url: string | undefined, baseURL: string): Claude
   const path = new URL(url, baseURL).pathname.replace(/\/$/, "")
   if (path === "/sign-in") return "sign-in"
   if (path === "/sign-up") return "sign-up"
-}
-
-/**
- * The query parameter that carries a Claude failure to a page. Better Auth signs
- * whatever an MCP client sends and lists the names in `ba_param`, so no fixed
- * name is safe: this one is never on that list, and can be set and removed freely.
- */
-export function claudeErrorParam(signedNames: readonly string[]) {
-  let name = "claude_error"
-  while (signedNames.includes(name)) name += "_"
-  return name
-}
-
-export function claudeErrorDestination(
-  destination: string,
-  baseURL: string,
-  error: ClaudeAuthError,
-) {
-  const url = new URL(destination, baseURL)
-  const param = url.pathname === BETTER_AUTH_ERROR_PATH
-    ? "error"
-    : claudeErrorParam(url.searchParams.getAll(SIGNED_NAMES_PARAM))
-  url.searchParams.set(param, error)
-  return url.href
 }
 
 /** Better Auth appends its `error` to the query as it was, so any before the last belong to the page. */
