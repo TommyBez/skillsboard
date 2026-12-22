@@ -67,7 +67,7 @@
     "@vercel/analytics": "2.0.1",
     "@vercel/functions": "^3.9.11",
     "@vercel/oidc": "^4.0.5",
-    "better-auth": "1.7.7",
+    "better-auth": "1.7.16",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "culori": "^4.0.2",
