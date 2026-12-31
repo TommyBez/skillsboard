@@ -28,9 +28,11 @@ test("GET, POST and DELETE challenge without touching PostgreSQL when Authorizat
   process.env.DATABASE_URL = "postgres://localhost:1/mcp-fixture"
   process.env.VERCEL_ENV = "development"
 
-  // Next resolves this marker to an empty module in server bundles.
+  const authModuleUrl = new URL("../lib/auth.ts", import.meta.url).href
+  let authModuleResolutions = 0
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
+      // Next resolves this marker to an empty module in server bundles.
       if (specifier === "server-only") return { url: "data:text/javascript,", shortCircuit: true }
       const emailSender = {
         "@/lib/email/send-sign-in-otp": "sendSignInOtp",
@@ -42,7 +44,11 @@ test("GET, POST and DELETE challenge without touching PostgreSQL when Authorizat
           shortCircuit: true,
         }
       }
-      return nextResolve(specifier, context)
+      const resolved = nextResolve(specifier, context)
+      // Resolution catches attempts to initialize auth before its async
+      // OAuth resource seed reaches PostgreSQL.
+      if (resolved.url === authModuleUrl) authModuleResolutions++
+      return resolved
     },
   })
   t.after(() => hooks.deregister())
@@ -69,6 +75,7 @@ test("GET, POST and DELETE challenge without touching PostgreSQL when Authorizat
   for (const method of methods) {
     const response = await route[method](new Request(resource, { method }))
     await assertChallenge(response, "missing authorization header")
+    assert.equal(authModuleResolutions, 0, `${method} resolved Better Auth before a Bearer request`)
     assert.deepEqual({
       poolQueries: poolQuery.mock.callCount(),
       clientQueries: query.mock.callCount(),
@@ -79,9 +86,10 @@ test("GET, POST and DELETE challenge without touching PostgreSQL when Authorizat
     }, { poolQueries: 0, clientQueries: 0, checkouts: 0, clientConnections: 0, connections: 0, acquisitions: 0 }, method)
   }
 
-  // The same spies see the provider initialize when the route receives a token.
+  // Only the Bearer request may resolve auth and start the provider's DB work.
   const invalid = await route.GET(new Request(resource, { headers: { authorization: "Bearer not-a-jwt" } }))
   await assertChallenge(invalid, "no token payload")
+  assert.ok(authModuleResolutions > 0, "Bearer request did not resolve Better Auth")
   assert.ok(query.mock.callCount() > 0)
   assert.ok(checkout.mock.callCount() > 0)
   assert.ok(connect.mock.callCount() > 0)
