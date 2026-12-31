@@ -631,7 +631,7 @@ test("a preflight allows the version header it gates requests on", () => {
 test("the MCP endpoint refuses a pinned version before it dispatches", async () => {
   const route = await readRepoFile("../app/api/[transport]/route.ts")
   const wrapper = route.slice(route.indexOf("async function withRequestBudget"))
-  const dispatch = wrapper.indexOf("await (route as")
+  const dispatch = wrapper.indexOf("rejectMissingAuthorization(request)")
 
   for (const guard of ["isSupportedApiVersion(requested)", "budget && !budget.allowed"]) {
     const at = wrapper.indexOf(guard)
