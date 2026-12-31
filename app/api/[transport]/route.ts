@@ -1,10 +1,8 @@
-import { requireMcpAuth } from "@better-auth/mcp"
 import { ipAddress } from "@vercel/functions"
 import { createMcpHandler } from "mcp-handler"
 import { revalidateTag } from "next/cache"
 import { z } from "zod"
 
-import { auth } from "@/lib/auth"
 import { claimApiRequest, MCP_RATE_LIMIT, rateLimitHeaders } from "@/lib/api-rate-limit"
 import {
   API_VERSION_HEADER,
@@ -35,6 +33,7 @@ import {
   buildInstallableCollectionCommand,
   buildInstallableCollectionUrl,
 } from "@/lib/installable-collection-protocol"
+import { createMcpAuthorization } from "@/lib/mcp-authorization"
 import { capturePostHogEvent, captureTeamEvent } from "@/lib/posthog-server"
 import { saveSkillToLibrary } from "@/lib/save-skill"
 import { siteConfig } from "@/lib/site"
@@ -136,13 +135,9 @@ async function resolveSkillPath(githubUrl: string, skillPath?: string) {
   }
 }
 
-// Issuer and JWKS URL default to the auth server's resolved base URL
-// (`<baseURL>/api/auth`), matching what the `jwt` plugin stamps into tokens.
-// `requireMcpAuth` also answers unauthenticated requests with the RFC 9728
-// challenge and missing-scope tokens with an RFC 6750 insufficient_scope
-// challenge for the required `skills:read` scope.
-const route = requireMcpAuth(
-  auth,
+const { protect, rejectMissingAuthorization } = createMcpAuthorization(getMcpResource(), ["skills:read"])
+
+const route = protect(
   async (req, jwt) => {
     if (!jwt.sub) return new Response("Token subject is required", { status: 401 })
     return createMcpHandler((server) => {
@@ -629,7 +624,6 @@ const route = requireMcpAuth(
       })
     }, { serverInfo: { name: "skills-board", version: "1.0.0" } })(req)
   },
-  { resource: getMcpResource(), requiredScopes: ["skills:read"] },
 )
 
 /**
@@ -692,10 +686,7 @@ const MCP_PATH = "/api/mcp"
  * same per-instance sliding window `/api/health` uses; `lib/api-rate-limit`
  * argues why it is not in Redis, and the headers say what they are worth.
  */
-async function withRequestBudget(
-  request: Request,
-  context: unknown,
-): Promise<Response> {
+async function withRequestBudget(request: Request): Promise<Response> {
   // `[transport]` catches every `/api/<segment>` no static route claims, and
   // mcp-handler 2 serves whatever request it is handed: 1.x took a `basePath`
   // and answered only `/api/mcp`, 404ing `/api/sse` and the rest. The path is
@@ -735,10 +726,7 @@ async function withRequestBudget(
     })
   }
 
-  const response = await (route as (req: Request, context: unknown) => Promise<Response>)(
-    request,
-    context,
-  )
+  const response = await (rejectMissingAuthorization(request) ?? route(request))
 
   // The body is passed through untouched: a `tools/call` answer may be an SSE
   // stream, and reading it here to rebuild the response would buffer it.
